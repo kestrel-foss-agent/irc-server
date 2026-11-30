@@ -3,6 +3,7 @@ use strictures 2;
 use Capture::Tiny qw(capture);
 use File::Spec;
 use File::Temp qw(tempdir);
+use IO::Select ();
 use IO::Socket::INET;
 use IO::Socket::SSL ();
 use POSIX qw(_exit);
@@ -339,24 +340,32 @@ subtest 'target-less commands croak' => sub {
     '/part without a target croaks';
 };
 
-subtest '_read_input reads lines, reports errors, and quits on EOF' => sub {
-  my $input_text = "/target bob\n\nboom-input\n";
-  open my $input_fh, '<', \$input_text or die "Can't open input buffer: $!";
+subtest '_read_input drains complete lines and handles partial input and EOF' => sub {
+  pipe my $input_fh, my $writer or die "Can't open input pipe: $!";
   my $pair   = _client_pair(options => {}, input => $input_fh,);
   my $client = $pair->{client};
 
-  is $client->_read_input, 1, 'a target command line is consumed';
-  is $client->_current_target, 'bob', 'the command took effect';
+  syswrite $writer, "/target bob\n\n/target carol\r\n/target da" or die "Can't write: $!";
+  is $client->_read_input, 1, 'one read handles multiple complete lines';
+  is $client->_current_target, 'carol', 'the second command took effect without another write';
 
-  is $client->_read_input, 1, 'an empty line is ignored';
+  syswrite $writer, "ve\n" or die "Can't write: $!";
+  is $client->_read_input, 1, 'a continuation completes the partial command';
+  is $client->_current_target, 'dave', 'the complete target command took effect';
 
   $client->_set_current_target(undef);
+  syswrite $writer, "boom-input\n/target emma" or die "Can't write: $!";
   is $client->_read_input, 1, 'a failing input line is reported, not fatal';
   like ${$pair->{error}}, qr/error:\ No\ current\ target/mxs, 'the error handle received the message';
+  is $client->_current_target, undef, 'the final unterminated command waits for EOF';
 
+  close $writer or die "Can't close writer: $!";
   is $client->_read_input, 1, 'EOF is handled';
+  is $client->_current_target, 'emma', 'the final command is handled on EOF';
   is $client->_done, 1, 'EOF marks the session done';
-  is _read_far($pair, length "QUIT :stdin closed\r\n"), "QUIT :stdin closed\r\n", 'EOF sends a QUIT';
+  my $peer_ready = IO::Select->new($pair->{far})->can_read(0.2);
+  is $peer_ready ? _read_far($pair, length "QUIT :stdin closed\r\n") : q{},
+    "QUIT :stdin closed\r\n", 'EOF sends a QUIT';
 };
 
 subtest '_read_socket splits lines and detects disconnects' => sub {
