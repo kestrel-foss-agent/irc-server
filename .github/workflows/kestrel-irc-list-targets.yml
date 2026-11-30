@@ -1,0 +1,36 @@
+name: IRC LIST channel selector regression
+on:
+  push:
+    branches: [kestrel/irc-list-targets-ci]
+permissions:
+  contents: read
+jobs:
+  list-channels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/relay-perl/lib
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: overnet-project/overnet-perl
+          ref: 63c450f5d36582e260e73e931271a9b02e0c9197
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: bb079bdaa0e11ca8200dbaa269e253873aa68a50
+          path: irc-server
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@53e33bb27be492a926eee378e8a5f7ff6618b061
+        with:
+          perl-version: '5.40'
+      - name: Install declared dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl ./relay-perl ./irc-server
+          cpanm --local-lib ~/perl5 --notest Test2::V0 Capture::Tiny
+      - name: Verify the exact candidate and run focused IRC tests
+        working-directory: irc-server
+        run: |
+          test "$(git rev-parse HEAD)" = "bb079bdaa0e11ca8200dbaa269e253873aa68a50"
+          prove -l -v t/server-commands.t t/renderer.t
