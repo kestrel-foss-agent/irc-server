@@ -1,0 +1,39 @@
+name: IRC topic query regression
+
+on:
+  push:
+    branches: [kestrel/irc-topic-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  chat-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/overnet-perl/core-perl/lib
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a262697fd78150089be4ab305b14f9c337cc06ad
+          persist-credentials: false
+          path: irc-server
+      - uses: actions/checkout@v4
+        with:
+          repository: overnet-project/overnet-perl
+          ref: 63c450f5d36582e260e73e931271a9b02e0c9197
+          persist-credentials: false
+          path: overnet-perl
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: '5.40'
+      - name: Install the chat-client test dependencies
+        run: |
+          sh overnet-perl/core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --notest Moo strictures JSON IO::Socket::SSL Capture::Tiny Test2::V0
+      - name: Verify the exact candidate and run the chat-client tests
+        working-directory: irc-server
+        run: |
+          test "$(git rev-parse HEAD)" = a262697fd78150089be4ab305b14f9c337cc06ad
+          prove -l -v t/script-chat-client.t
