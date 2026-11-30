@@ -3,6 +3,7 @@ use strictures 2;
 use Capture::Tiny qw(capture);
 use File::Spec;
 use File::Temp qw(tempdir);
+use IO::Select;
 use IO::Socket::INET;
 use IO::Socket::SSL ();
 use POSIX qw(_exit);
@@ -276,6 +277,25 @@ subtest '_handle_server_line answers PING and auto-joins on 001' => sub {
 
   is $client->_handle_server_line(':server 001 alice :Welcome again'), 1, 'a second 001 is handled';
   is $client->_auto_join_sent, 1, 'the auto-join is only sent once';
+};
+
+subtest 'keepalive accepts a token with or without the trailing colon' => sub {
+  my $pair = _client_pair();
+  for my $form ('PING plain-token', 'PING :plain-token', 'PING relay:42') {
+    $pair->{client}->_handle_server_line($form);
+  }
+  $pair->{client}->_handle_server_line('PING :a token with spaces');
+  my $expected = ("PONG :plain-token\r\n" x 2) . "PONG :relay:42\r\nPONG :a token with spaces\r\n";
+  my $actual = q{};
+  my $select = IO::Select->new($pair->{far});
+  while ($select->can_read(0)) {
+    my $bytes = sysread($pair->{far}, my $chunk, 4_096);
+    die "Can't read PONG: $!" if !defined $bytes;
+    last if !$bytes;
+    $actual .= $chunk;
+  }
+  is $actual, $expected, 'each PING echoes the token in a PONG';
+  is ${$pair->{output}}, q{}, 'keepalives are not printed as chat traffic';
 };
 
 subtest '_send_auto_join respects the configuration' => sub {
