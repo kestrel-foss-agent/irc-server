@@ -147,8 +147,11 @@ sub _connect {
   my $output  = $self->{output};
   my $options = $self->{options};
 
-  binmode($socket, ':raw')
-    or croak "binmode failed for IRC socket: $OS_ERROR\n";
+  # IO::Socket::SSL manages its own socket I/O and rejects PerlIO layer changes.
+  if (!$options->{tls}) {
+    binmode($socket, ':raw')
+      or croak "binmode failed for IRC socket: $OS_ERROR\n";
+  }
   binmode($input, ':raw')
     or croak "binmode failed for input: $OS_ERROR\n";
   binmode($output, ':raw')

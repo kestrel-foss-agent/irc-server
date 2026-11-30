@@ -160,7 +160,7 @@ subtest 'a plain demo session runs until /quit' => sub {
   close $listener    or die "Can't close listener: $!";
 };
 
-subtest '_open_socket completes a TLS handshake' => sub {
+subtest '_connect registers over a verified TLS socket' => sub {
   my $cert_file = File::Spec->catfile($tempdir, 'tls', 'cert.pem');
   my $key_file  = File::Spec->catfile($tempdir, 'tls', 'key.pem');
   ensure_tls_material(
@@ -186,27 +186,49 @@ subtest '_open_socket completes a TLS handshake' => sub {
       SSL_cert_file => $cert_file,
       SSL_key_file  => $key_file,
     ) or _exit(1);
-    my $drained = do { local $/ = undef; <$tls> };
+    alarm 5;
+    my $expected = "CAP END\r\nNICK alice\r\nUSER alice 0 * :Alice Demo\r\n";
+    my $received = q{};
+    while (length($received) < length($expected)) {
+      my $bytes = sysread $tls, my $chunk, 4096;
+      last if !defined $bytes || !$bytes;
+      $received .= $chunk;
+    }
     close $tls;
-    _exit(0);
+    _exit($received eq $expected ? 0 : 1);
   }
 
+  my $output = q{};
+  open my $output_fh, '>', \$output or die "Can't open output buffer: $!";
   my $client = $package->new(
+    output  => $output_fh,
     options => {
       host            => '127.0.0.1',
       port            => $port,
       tls             => 1,
-      tls_no_verify   => 1,
+      nick            => 'alice',
+      username        => 'alice',
+      realname        => 'Alice Demo',
       tls_ca_file     => $cert_file,
       tls_server_name => '127.0.0.1',
       tls_min_version => 'TLSv1.2',
     },
   );
-  my $socket = $client->_open_socket;
-  ok $socket, 'the TLS handshake succeeded';
-  ok $socket->isa('IO::Socket::SSL'), 'the socket is a TLS socket';
-  close $socket or die "Can't close TLS socket: $!";
+  my $error = dies { $client->_connect };
+  is $error, undef, 'the client connects and sends registration without changing SSL PerlIO layers';
+  if (defined $error) {
+    kill 'TERM', $server_pid;
+  }
+  else {
+    ok $client->_socket->isa('IO::Socket::SSL'), 'the socket is a TLS socket';
+    like $output, qr/Connected\ to\ 127[.]0[.]0[.]1:$port\ over\ TLS\ as\ alice/mxs,
+      'the client reports a TLS connection';
+  }
   waitpid $server_pid, 0;
+  is $?, 0, 'the TLS peer received all three IRC registration commands';
+  if (!defined $error) {
+    close $client->_socket or die "Can't close TLS socket: $!";
+  }
   close $listener or die "Can't close listener: $!";
 };
 
