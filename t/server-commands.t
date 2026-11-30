@@ -310,4 +310,30 @@ subtest 'outbound lines are decorated for capable clients' => sub {
   is $server->_ircv3_server_time_tag(0), '1970-01-01T00:00:00.000Z', 'the time tag formats epoch zero';
 };
 
+subtest 'a targeted LIST selects only requested channels' => sub {
+  my $server = _server();
+  _register($server, 1, 'alice');
+  for my $name (('#alpha', '#bravo', '#charlie')) {
+    $server->_handle_client_line(1, "JOIN $name");
+  }
+
+  my @cases = (
+    ['LIST', ['#alpha', '#bravo', '#charlie']],
+    ['LIST #alpha', ['#alpha']],
+    ['LIST #alpha,#bravo', ['#alpha', '#bravo']],
+    ['LIST #BRAVO,#missing,#bravo', ['#bravo']],
+    ['LIST #missing,#absent', []],
+  );
+  for my $case (@cases) {
+    my ($command, $expected) = @{$case};
+    $server->clear_sent_lines;
+    $server->_handle_client_line(1, $command);
+    my @lines = @{$server->lines_for(1)};
+    my @listed = map { /\s322\salice\s(\S+)/mxs } @lines;
+    my @ending = grep { /\s323\salice\s/mxs } @lines;
+    is \@listed, $expected, "$command lists the expected channels";
+    is scalar @ending, 1, "$command has one end-of-list reply";
+  }
+};
+
 done_testing;
