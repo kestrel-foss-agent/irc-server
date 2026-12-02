@@ -348,8 +348,10 @@ sub _handle_input_line {
 sub _handle_server_line {
   my ($self, $line) = @_;
 
-  if ($line =~ /\APING\ :(.*)\z/imxs) {
-    $self->_send_line('PONG :' . $1);
+  # A single keepalive token can be an IRC middle or trailing parameter.
+  if ($line =~ /\APING\ +(?::(.*)|([^ :][^ ]*))\z/imxs) {
+    my $token = defined $1 ? $1 : $2;
+    $self->_send_line('PONG :' . $token);
     return 1;
   }
 
