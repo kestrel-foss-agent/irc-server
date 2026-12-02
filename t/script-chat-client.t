@@ -302,6 +302,7 @@ subtest 'user commands map to IRC lines' => sub {
     '/join #other'          => "JOIN #other\r\n",
     '/msg bob hello'        => "PRIVMSG bob :hello\r\n",
     '/notice bob psst'      => "NOTICE bob :psst\r\n",
+    '/topic #other'         => "TOPIC #other\r\n",
     '/topic #other new one' => "TOPIC #other :new one\r\n",
     '/names #other'         => "NAMES #other\r\n",
     '/names'                => "NAMES #other\r\n",
