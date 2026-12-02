@@ -396,8 +396,10 @@ sub _handle_target_command {
     return 1;
   }
 
-  if ($input =~ m{\A/topic\s+(\S+)\s+(.+)\z}mxs) {
-    $self->_send_line(sprintf('TOPIC %s :%s', $1, $2));
+  if ($input =~ m{\A/topic\s+(\S+)(?:\s+(.+))?\z}mxs) {
+    my ($channel, $topic) = ($1, $2);
+    my $line = defined $topic ? "TOPIC $channel :$topic" : "TOPIC $channel";
+    $self->_send_line($line);
     return 1;
   }
 
@@ -521,7 +523,7 @@ Commands:
   /target <target>          Set the current target for plain text
   /msg <target> <text>      Send a direct message or channel message
   /notice <target> <text>   Send a notice
-  /topic <channel> <text>   Set the topic on a joined channel
+  /topic <channel> [text]   Show or set the topic on a joined channel
   /names [channel]          Ask the server for the current names list
   /part [channel] [reason]  Leave a channel
   /nick <newnick>           Change your nick

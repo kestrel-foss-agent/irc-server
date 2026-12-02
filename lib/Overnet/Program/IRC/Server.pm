@@ -5737,7 +5737,7 @@ sub _list_channels {
   my @channels = sort keys %channels;
   if ( defined $target
     && length($target)
-    && ($self->_is_channel_name($target) || index($target, ',') >= 0)) {
+    && ($self->_is_channel_name($target) || index($target, q{,}) >= 0)) {
     return $self->_filter_list_channels_by_target(\@channels, $target);
   }
   return @channels;
@@ -5763,9 +5763,13 @@ sub _filter_list_channels_by_target {
   my ($self, $channels, $target) = @_;
   my %target_keys;
   for my $name (split /,/mxs, $target) {
-    next unless $self->_is_channel_name($name);
+    if (!$self->_is_channel_name($name)) {
+      next;
+    }
     my $key = $self->_channel_key($name);
-    $target_keys{$key} = 1 if defined $key;
+    if (defined $key) {
+      $target_keys{$key} = 1;
+    }
   }
   return grep {
     my $key = $self->_channel_key($_);
