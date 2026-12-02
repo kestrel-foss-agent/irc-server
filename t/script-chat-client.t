@@ -3,7 +3,7 @@ use strictures 2;
 use Capture::Tiny qw(capture);
 use File::Spec;
 use File::Temp qw(tempdir);
-use IO::Select;
+use IO::Select ();
 use IO::Socket::INET;
 use IO::Socket::SSL ();
 use POSIX qw(_exit);
@@ -161,7 +161,7 @@ subtest 'a plain demo session runs until /quit' => sub {
   close $listener    or die "Can't close listener: $!";
 };
 
-subtest '_open_socket completes a TLS handshake' => sub {
+subtest '_connect registers over a verified TLS socket' => sub {
   my $cert_file = File::Spec->catfile($tempdir, 'tls', 'cert.pem');
   my $key_file  = File::Spec->catfile($tempdir, 'tls', 'key.pem');
   ensure_tls_material(
@@ -187,27 +187,49 @@ subtest '_open_socket completes a TLS handshake' => sub {
       SSL_cert_file => $cert_file,
       SSL_key_file  => $key_file,
     ) or _exit(1);
-    my $drained = do { local $/ = undef; <$tls> };
+    alarm 5;
+    my $expected = "CAP END\r\nNICK alice\r\nUSER alice 0 * :Alice Demo\r\n";
+    my $received = q{};
+    while (length($received) < length($expected)) {
+      my $bytes = sysread $tls, my $chunk, 4096;
+      last if !defined $bytes || !$bytes;
+      $received .= $chunk;
+    }
     close $tls;
-    _exit(0);
+    _exit($received eq $expected ? 0 : 1);
   }
 
+  my $output = q{};
+  open my $output_fh, '>', \$output or die "Can't open output buffer: $!";
   my $client = $package->new(
+    output  => $output_fh,
     options => {
       host            => '127.0.0.1',
       port            => $port,
       tls             => 1,
-      tls_no_verify   => 1,
+      nick            => 'alice',
+      username        => 'alice',
+      realname        => 'Alice Demo',
       tls_ca_file     => $cert_file,
       tls_server_name => '127.0.0.1',
       tls_min_version => 'TLSv1.2',
     },
   );
-  my $socket = $client->_open_socket;
-  ok $socket, 'the TLS handshake succeeded';
-  ok $socket->isa('IO::Socket::SSL'), 'the socket is a TLS socket';
-  close $socket or die "Can't close TLS socket: $!";
+  my $error = dies { $client->_connect };
+  is $error, undef, 'the client connects and sends registration without changing SSL PerlIO layers';
+  if (defined $error) {
+    kill 'TERM', $server_pid;
+  }
+  else {
+    ok $client->_socket->isa('IO::Socket::SSL'), 'the socket is a TLS socket';
+    like $output, qr/Connected\ to\ 127[.]0[.]0[.]1:$port\ over\ TLS\ as\ alice/mxs,
+      'the client reports a TLS connection';
+  }
   waitpid $server_pid, 0;
+  is $?, 0, 'the TLS peer received all three IRC registration commands';
+  if (!defined $error) {
+    close $client->_socket or die "Can't close TLS socket: $!";
+  }
   close $listener or die "Can't close listener: $!";
 };
 
@@ -322,6 +344,7 @@ subtest 'user commands map to IRC lines' => sub {
     '/join #other'          => "JOIN #other\r\n",
     '/msg bob hello'        => "PRIVMSG bob :hello\r\n",
     '/notice bob psst'      => "NOTICE bob :psst\r\n",
+    '/topic #other'         => "TOPIC #other\r\n",
     '/topic #other new one' => "TOPIC #other :new one\r\n",
     '/names #other'         => "NAMES #other\r\n",
     '/names'                => "NAMES #other\r\n",
@@ -359,24 +382,32 @@ subtest 'target-less commands croak' => sub {
     '/part without a target croaks';
 };
 
-subtest '_read_input reads lines, reports errors, and quits on EOF' => sub {
-  my $input_text = "/target bob\n\nboom-input\n";
-  open my $input_fh, '<', \$input_text or die "Can't open input buffer: $!";
+subtest '_read_input drains complete lines and handles partial input and EOF' => sub {
+  pipe my $input_fh, my $writer or die "Can't open input pipe: $!";
   my $pair   = _client_pair(options => {}, input => $input_fh,);
   my $client = $pair->{client};
 
-  is $client->_read_input, 1, 'a target command line is consumed';
-  is $client->_current_target, 'bob', 'the command took effect';
+  syswrite $writer, "/target bob\n\n/target carol\r\n/target da" or die "Can't write: $!";
+  is $client->_read_input, 1, 'one read handles multiple complete lines';
+  is $client->_current_target, 'carol', 'the second command took effect without another write';
 
-  is $client->_read_input, 1, 'an empty line is ignored';
+  syswrite $writer, "ve\n" or die "Can't write: $!";
+  is $client->_read_input, 1, 'a continuation completes the partial command';
+  is $client->_current_target, 'dave', 'the complete target command took effect';
 
   $client->_set_current_target(undef);
+  syswrite $writer, "boom-input\n/target emma" or die "Can't write: $!";
   is $client->_read_input, 1, 'a failing input line is reported, not fatal';
   like ${$pair->{error}}, qr/error:\ No\ current\ target/mxs, 'the error handle received the message';
+  is $client->_current_target, undef, 'the final unterminated command waits for EOF';
 
+  close $writer or die "Can't close writer: $!";
   is $client->_read_input, 1, 'EOF is handled';
+  is $client->_current_target, 'emma', 'the final command is handled on EOF';
   is $client->_done, 1, 'EOF marks the session done';
-  is _read_far($pair, length "QUIT :stdin closed\r\n"), "QUIT :stdin closed\r\n", 'EOF sends a QUIT';
+  my $peer_ready = IO::Select->new($pair->{far})->can_read(0.2);
+  is $peer_ready ? _read_far($pair, length "QUIT :stdin closed\r\n") : q{},
+    "QUIT :stdin closed\r\n", 'EOF sends a QUIT';
 };
 
 subtest '_read_socket splits lines and detects disconnects' => sub {

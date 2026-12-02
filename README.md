@@ -167,13 +167,15 @@ that behavior explicit.
 /target <target>
 /msg <target> <text>
 /notice <target> <text>
-/topic <channel> <text>
+/topic <channel> [text]
 /names [channel]
 /part [channel] [reason]
 /nick <newnick>
 /raw <line>
 /quit [reason]
 ```
+
+Use `/topic <channel>` to show the current topic. Add text to set a new topic.
 
 ## Notes
 
