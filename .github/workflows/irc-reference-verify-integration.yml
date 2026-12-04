@@ -1,0 +1,55 @@
+name: IRC reference verification / integration
+
+on:
+  push:
+    branches: [kestrel/irc-ref-irc-package-checks-3c9618e]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-relay-round-trip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    name: IRC frontend <-> authority relay round-trip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kestrel-foss-agent/overnet-perl
+          ref: dbabe81cbf3ea62139692900a9b1eab5f606eed3
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: irc-server
+          ref: c599a2f858fd87a8491c32b07f2f4a3b4a14780d
+          persist-credentials: false
+
+      - name: Verify exact Core and IRC product trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'HEAD^{tree}')" = 46431372cdc9039bb13aa555fa9bb824e0fa108e
+          test "$(git -C irc-server rev-parse 'HEAD^{tree}')" = 0377b83450d64f81313bc46b3932e4156461e3c4
+
+      - name: Podman version
+        run: podman version
+
+      # The authority relay ships from the relay image; the frontend from the
+      # IRC image. Both build from the same sibling checkouts.
+      - name: Build the relay image
+        run: |
+          podman build \
+            --file relay-perl/deploy/podman/Containerfile \
+            --tag overnet-relay:ci \
+            "$GITHUB_WORKSPACE"
+
+      - name: Build the IRC server image
+        run: |
+          podman build \
+            --file irc-server/deploy/podman/Containerfile \
+            --tag overnet-irc:ci \
+            "$GITHUB_WORKSPACE"
+
+      - name: Frontend <-> authority relay round-trip
+        run: irc-server/deploy/podman/integration-test.sh overnet-irc:ci overnet-relay:ci
