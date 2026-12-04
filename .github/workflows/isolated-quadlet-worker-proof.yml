@@ -62,7 +62,7 @@ jobs:
           done
           systemctl --user show-environment >/dev/null
           test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
-          test "$(podman info --format '{{.Host.CgroupVersion}}')" = v2
+          test "$(podman info --format '{{.Host.CgroupsVersion}}')" = v2
           printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >>"$GITHUB_ENV"
           podman version >"$RUNNER_TEMP/quadlet-evidence/podman-version"
 

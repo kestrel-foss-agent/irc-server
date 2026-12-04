@@ -20,7 +20,7 @@ preflight() {
   installed="$(podman version --format '{{.Client.Version}}')"
   [[ "$(printf '%s\n' 4.9.0 "$installed" | sort -V | head -1)" == 4.9.0 ]]
   [[ "$(podman info --format '{{.Host.Security.Rootless}}')" == true ]]
-  cgroup="$(podman info --format '{{.Host.CgroupVersion}}')"
+  cgroup="$(podman info --format '{{.Host.CgroupsVersion}}')"
   [[ $cgroup == v2 ]]
   systemctl --user show-environment >/dev/null
   printf 'podman=%s rootless=true cgroup=%s\n' "$installed" "$cgroup" >"$log/capabilities"
