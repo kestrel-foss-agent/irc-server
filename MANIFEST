@@ -84,6 +84,7 @@ t/server-commands.t
 t/server-edges.t
 t/server-emit.t
 t/server-run.t
+t/local-names-worker.t
 t/server-state.t
 t/write-failures.t
 lib/Overnet/Program/IRC/Script/AuthInit.pm

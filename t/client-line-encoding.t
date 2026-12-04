@@ -8,11 +8,12 @@ pipe(my $reader, my $writer)
   or die "pipe failed: $!";
 
 my $server = Overnet::Program::IRC::Server->new;
-$server->{clients}{'client-1'} = {
-  id           => 'client-1',
-  socket       => $writer,
-  capabilities => {},
-};
+my $client_id = $server->_open_logical_client(peerhost => '127.0.0.1', peerport => 14401);
+my $client = $server->{clients}{$client_id};
+is $client->{peerhost}, '127.0.0.1', 'logical state keeps peer metadata';
+ok !exists $client->{socket} && !exists $client->{read_buffer}, 'logical state contains no live connection or partial input';
+is $server->_send_client_line($client_id, 'PING :test'), 0, 'unattached logical client has no writer';
+$server->{client_transports}{$client_id} = {socket => $writer, read_buffer => q{}};
 
 my $wide_marker = chr(0x1f702);
 
@@ -69,5 +70,10 @@ subtest 'renderer validates numeric fields, prefix components and format arity' 
     'zero remains a valid numeric argument';
   ok @warnings, 'invalid rendering emits local diagnostics';
 };
+
+$server->_disconnect_client($client_id);
+ok !exists $server->{clients}{$client_id}, 'disconnect removes logical client';
+ok !exists $server->{client_transports}{$client_id}, 'disconnect removes transport';
+ok !defined fileno($writer), 'disconnect closes transport socket';
 
 done_testing;

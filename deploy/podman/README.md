@@ -182,3 +182,49 @@ podman pull quay.io/overnet/relay:main
 For an IRC frontend without a hosted-channel relay, install only the original
 `overnet-irc.container` and `overnet-irc.volume` files beside this README. The
 default `install.sh` installs the complete hosted deployment instead.
+
+### Experimental local worker-only update
+
+The checked-in Quadlets do **not** enable this experiment. For a private
+installation already configured with the optional worker, pass the same absolute
+paths to the running service and the installer:
+
+- `OVERNET_EXPERIMENT_IRC_WORKER_SELECTOR`: the operator's desired release file.
+- `OVERNET_EXPERIMENT_IRC_WORKER_RELEASES`: the operator's release directory.
+- `OVERNET_EXPERIMENT_IRC_WORKER_STATUS`: the stable service's receipt file, in a
+  separate status directory readable by the operator.
+
+The operator must control the selector and release hierarchy. The service must
+not write the selector or the release directory. Worker code is trusted local
+code, not a sandboxed plugin: keep it and its local Perl dependencies under
+operator control. The script and paths must not carry secrets. A SHA-256 digest
+checks the file against the value you supplied; it does not authorize a publisher.
+
+Use the existing installer in its worker-only mode only with an explicitly
+approved local worker script (maximum 32 KiB):
+
+```sh
+./deploy/podman/install.sh --stage-worker /absolute/path/to/worker.pl EXPECTED_SHA256
+```
+
+The installer locks worker staging, verifies the bytes, and atomically publishes
+the desired digest with a new request ID. It does not call systemd, pull images,
+or restart either service. Exit 0 confirms the matching request committed. Exit
+65 indicates a rejected artifact or candidate. Exit 75 without a matching
+receipt means the result is unknown, not that promotion failed; inspect the
+matching digest and request before retrying. A failed candidate leaves the active
+worker in service. This path currently replaces only a bounded read-only NAMES
+worker, not the whole IRC application.
+
+Running the installer with **no arguments** still installs/reloads Quadlets and
+restarts the IRC and authority relay services. Full image, runtime, or transport
+updates still use that restart path and can disconnect clients. Last-known-good
+worker selection after a stable service restart is not handled by this experiment.
+
+A future rootless Podman verification must use disposable local-only units and
+synthetic credentials. Run the installed authority/SASL scenario against actual
+containers, supply one rejected and one accepted worker request, and record the
+exact receipt and changed NAMES order. Confirm unchanged IRC and relay container
+IDs, retained TLS connections, and one post-update persisted TOPIC. Verify the
+release and selector mounts are read-only to the service, and explicitly test
+operator readability and integrity of the separate receipt mount before shipping.

@@ -10,6 +10,7 @@ use Encode      qw(encode);
 use English     qw(-no_match_vars);
 use IO::Handle;
 use IO::Select;
+use File::Spec ();
 use IO::Socket::INET;
 use IO::Socket::SSL ();
 use JSON            ();
@@ -154,6 +155,10 @@ has clients => (
     my ($self) = @_;
     return $self->_state->clients;
   },
+);
+has client_transports => (
+  is      => 'bare',
+  default => sub { {} },
 );
 has channels => (
   is      => 'ro',
@@ -744,20 +749,54 @@ sub _open_adapter_session {
   return $self->{adapter_session_id};
 }
 
+# Experimental local worker. The shipped/default startup and operator flags
+# are unchanged. Only a fixed projection of already-authorized NAMES data
+# crosses the child pipes; the server remains the sole effect/transport owner.
+sub _local_names_worker {
+  my ($self)   = @_;
+  my $selector = $ENV{OVERNET_EXPERIMENT_IRC_WORKER_SELECTOR};
+  my $releases = $ENV{OVERNET_EXPERIMENT_IRC_WORKER_RELEASES};
+  return if !defined $selector || !defined $releases;
+  require Overnet::Program::LiveHandoff::LocalWorker;
+  my @libraries = grep {-d} map { File::Spec->rel2abs($_) } grep { !ref } @INC;
+  return Overnet::Program::LiveHandoff::LocalWorker->new(
+    selector    => $selector,
+    releases    => $releases,
+    libraries   => \@libraries,
+    status_file => $ENV{OVERNET_EXPERIMENT_IRC_WORKER_STATUS},
+  );
+}
+
+sub _worker_order_names {
+  my ($worker, $names) = @_;
+  return $names if !$worker || @{$names} < 2 || @{$names} > 128;
+  return $names if any { !defined $_ || ref $_ || !/\A[\x21-\x7e]{1,80}\z/mxs } @{$names};
+  my $ordered = $worker->dispatch_read_only({kind => 'order-irc-names', names => [@{$names}]});
+  return $names if ref $ordered ne 'ARRAY' || @{$ordered} != @{$names};
+  return $names if any { !defined $_ || ref $_ || !/\A[\x21-\x7e]{1,80}\z/mxs } @{$ordered};
+  return $names if join("\0", sort @{$ordered}) ne join("\0", sort @{$names});
+  return $ordered;
+}
+
 sub _run_server_loop {
   my ($self) = @_;
 
+  $self->{local_names_worker} = $self->_local_names_worker;
   my $ok = eval {
     while (!$self->{shutdown_complete}) {
       my $drained = $self->_drain_pending_runtime_messages(max_messages => 8);
       last if $self->{shutdown_complete};
 
+      if ($self->{local_names_worker}) {
+        $self->{local_names_worker}->poll;
+      }
+
       my @handles = (\*STDIN);
       if (defined $self->{listener_socket}) {
         push @handles, $self->{listener_socket};
       }
-      push @handles, map { $self->{clients}{$_}{socket} }
-        sort keys %{$self->{clients}};
+      push @handles, map { $self->{client_transports}{$_}{socket} }
+        sort keys %{$self->{client_transports}};
 
       my $selector = IO::Select->new(@handles);
       my @ready    = $selector->can_read(0.1);
@@ -793,6 +832,9 @@ sub _run_server_loop {
   };
   my $error = $EVAL_ERROR;
 
+  if (my $worker = delete $self->{local_names_worker}) {
+    $worker->stop;
+  }
   $self->_close_all_clients;
   $self->_close_listen_socket;
   croak $error if !$ok && !_is_shutdown_sentinel_error($error);
@@ -832,11 +874,19 @@ sub _accept_client {
     $socket = $upgraded;
   }
 
+  my $client_id = $self->_open_logical_client(
+    peerhost => eval { $socket->peerhost } || q{},
+    peerport => eval { $socket->peerport } || 0,
+  );
+  $self->{client_transports}{$client_id} = {socket => $socket, read_buffer => q{}};
+  return 1;
+}
+
+sub _open_logical_client {
+  my ($self, %peer) = @_;
   my $client_id = 'client-' . $self->{next_client_id}++;
   $self->{clients}{$client_id} = {
     id                     => $client_id,
-    socket                 => $socket,
-    read_buffer            => q{},
     registered             => 0,
     cap_negotiation_active => 0,
     capabilities           => {},
@@ -851,11 +901,11 @@ sub _accept_client {
     sasl_buffer            => q{},
     sasl_challenge_payload => undef,
     joined_channels        => {},
-    peerhost               => eval { $socket->peerhost } || q{},
-    peerport               => eval { $socket->peerport } || 0,
+    peerhost               => $peer{peerhost},
+    peerport               => $peer{peerport},
   };
 
-  return 1;
+  return $client_id;
 }
 
 sub _pump_client_socket {
@@ -863,7 +913,9 @@ sub _pump_client_socket {
   my $client = $self->{clients}{$client_id}
     or return 1;
 
-  my $bytes = sysread($client->{socket}, my $chunk, 4096);
+  my $transport = $self->{client_transports}{$client_id}
+    or return 1;
+  my $bytes = sysread($transport->{socket}, my $chunk, 4096);
   if (!defined $bytes) {
     if (!($OS_ERROR{EINTR})) {
       croak "Failed to read IRC client socket: $OS_ERROR\n";
@@ -881,7 +933,7 @@ sub _pump_client_socket {
     return 1;
   }
 
-  my $probe_buffer = $client->{read_buffer} . $chunk;
+  my $probe_buffer = $transport->{read_buffer} . $chunk;
   if (!defined $self->{tls_server_args}
     && $self->_looks_like_tls_client_hello($probe_buffer)) {
     $self->_log(
@@ -901,8 +953,8 @@ sub _pump_client_socket {
     return 1;
   }
 
-  $client->{read_buffer} = $probe_buffer;
-  while ($client->{read_buffer} =~ s/\A([^\n]*\n)//mxs) {
+  $transport->{read_buffer} = $probe_buffer;
+  while ($transport->{read_buffer} =~ s/\A([^\n]*\n)//mxs) {
     my $line = $1;
     $line =~ s/\r?\n\z//mxs;
     if (!(length $line)) {
@@ -1232,7 +1284,7 @@ sub _register_client_if_ready {
     && length($client->{sasl_mechanism});
 
   $client->{registered} = 1;
-  $client->{dm_key} ||= Overnet::Core::Nostr->generate_key;
+  $self->_ensure_local_dm_identity($client);
   $self->_send_registration_prelude($client->{id});
   $self->_ensure_client_dm_subscription($client->{id});
   return 1;
@@ -5935,6 +5987,14 @@ sub _ensure_channel_subscription {
   return $subscription_id;
 }
 
+# Keep generation of the in-process DM key separate from runtime route handles.
+# Callers still enforce registration and sender/recipient checks before this seam.
+sub _ensure_local_dm_identity {
+  my ($self, $client) = @_;
+  $client->{dm_key} ||= Overnet::Core::Nostr->generate_key;
+  return;
+}
+
 sub _ensure_client_dm_subscription {
   my ($self, $client_id) = @_;
   my $client = $self->{clients}{$client_id}
@@ -5959,7 +6019,17 @@ sub _ensure_client_dm_subscription {
   }
 
   my $subscription_id = 'dm:' . $client_id;
-  $self->_request(
+  $self->_request_dm_subscription_open($subscription_id, $object_id);
+  $client->{dm_subscription_id} = $subscription_id;
+  $client->{dm_object_id}       = $object_id;
+
+  return $subscription_id;
+}
+
+# The runtime sees only the route ID and query; it never receives the DM key.
+sub _request_dm_subscription_open {
+  my ($self, $subscription_id, $object_id) = @_;
+  return $self->_request(
     method => 'subscriptions.open',
     params => {
       subscription_id => $subscription_id,
@@ -5969,10 +6039,6 @@ sub _ensure_client_dm_subscription {
       },
     },
   );
-  $client->{dm_subscription_id} = $subscription_id;
-  $client->{dm_object_id}       = $object_id;
-
-  return $subscription_id;
 }
 
 sub _close_client_dm_subscription {
@@ -6112,7 +6178,7 @@ sub _disconnect_client {
   $self->_close_client_dm_subscription($client_id);
   $self->_release_client_nick($client_id, nick => $current_nick,);
 
-  $self->_close_socket($client->{socket});
+  $self->_close_client_transport($client_id);
   delete $self->{authoritative_last_created_at}{$client_id};
   delete $self->{authoritative_delegate_sequences}{$client_id};
   delete $self->{clients}{$client_id};
@@ -6593,14 +6659,8 @@ sub _emit_private_message_candidate {
   my ($content, $body) = _private_message_candidate_content($candidate);
   my $recipient = $self->_private_message_candidate_recipient($meta->{object_id});
   my $payload   = _private_message_candidate_payload($meta, $content, $body);
-  my $transport = Overnet::Core::Nostr->wrap_private_message(
-    sender_key        => $sender->{dm_key},
-    payload           => $payload,
-    recipient_pubkeys => [$recipient->{dm_key}->pubkey_hex],
-    skip_sender       => 1,
-  );
 
-  return $self->_emit_wrapped_private_message_candidate($sender, $recipient, $meta, $body, $transport);
+  return $self->_wrap_and_emit_local_private_message($sender, $recipient, $meta, $body, $payload);
 }
 
 sub _private_message_candidate_sender {
@@ -6615,7 +6675,7 @@ sub _private_message_candidate_sender {
     croak "Encrypted private-message sender must be registered\n";
   }
 
-  $sender->{dm_key} ||= Overnet::Core::Nostr->generate_key;
+  $self->_ensure_local_dm_identity($sender);
   return $sender;
 }
 
@@ -6678,7 +6738,7 @@ sub _private_message_candidate_recipient {
     croak "Encrypted private-message recipient must be registered\n";
   }
 
-  $recipient->{dm_key} ||= Overnet::Core::Nostr->generate_key;
+  $self->_ensure_local_dm_identity($recipient);
   return $recipient;
 }
 
@@ -6694,8 +6754,18 @@ sub _private_message_candidate_payload {
   };
 }
 
-sub _emit_wrapped_private_message_candidate {
-  my ($self, $sender, $recipient, $meta, $body, $transport) = @_;
+# This is deliberately an in-process wrap-and-submit path, not a signing
+# endpoint. Its caller resolves the registered local sender and recipient.
+# The existing runtime validates the rumor, so neither the key nor a new
+# standalone wrapper result is returned to the caller.
+sub _wrap_and_emit_local_private_message {
+  my ($self, $sender, $recipient, $meta, $body, $payload) = @_;
+  my $transport = Overnet::Core::Nostr->wrap_private_message(
+    sender_key        => $sender->{dm_key},
+    payload           => $payload,
+    recipient_pubkeys => [$recipient->{dm_key}->pubkey_hex],
+    skip_sender       => 1,
+  );
   my $irc_command = $meta->{private_type} eq 'chat.dm_notice' ? 'NOTICE' : 'PRIVMSG';
   my $result      = $self->_request(
     method => 'overnet.emit_private_message',
@@ -7121,7 +7191,7 @@ sub _send_names_list {
       server_name => $self->{config}{server_name},
       nick        => $client->{nick},
       channel     => $display_channel,
-      names       => \@nicks,
+      names       => _worker_order_names($self->{local_names_worker}, \@nicks),
     ),
   );
 }
@@ -7303,6 +7373,7 @@ sub _send_client_line {
   my $client = $self->{clients}{$client_id}
     or return 0;
 
+  my $transport = $self->{client_transports}{$client_id} or return 0;
   return 0 if !defined $line;
   if (!Overnet::Program::IRC::Renderer::line_is_valid($line)) {
     Overnet::Program::IRC::Renderer::rendering_failure();
@@ -7321,7 +7392,7 @@ sub _send_client_line {
   }
   my $offset = 0;
   while ($offset < length $payload) {
-    my $written = syswrite($client->{socket}, $payload, length($payload) - $offset, $offset);
+    my $written = syswrite($transport->{socket}, $payload, length($payload) - $offset, $offset);
     if (!defined $written) {
       if ( $OS_ERROR{EPIPE}
         || $OS_ERROR{ECONNRESET}
@@ -7437,15 +7508,21 @@ sub _close_all_clients {
   for my $client_id (keys %{$self->{clients}}) {
     my $client = delete $self->{clients}{$client_id};
     $self->_release_client_nick($client_id, nick => ($client ? $client->{nick} : undef),);
-    if (defined $client) {
-      $self->_close_socket($client->{socket});
-    }
+  }
+  for my $client_id (keys %{$self->{client_transports}}) {
+    $self->_close_client_transport($client_id);
   }
   %{$self->{channels}}          = ();
   %{$self->{nick_to_client_id}} = ();
   $self->{authoritative_last_created_at}    = {};
   $self->{authoritative_delegate_sequences} = {};
   return 1;
+}
+
+sub _close_client_transport {
+  my ($self, $client_id) = @_;
+  my $transport = delete $self->{client_transports}{$client_id} or return 1;
+  return $self->_close_socket($transport->{socket});
 }
 
 sub _close_listen_socket {
@@ -7496,8 +7573,8 @@ sub _client_id_for_handle {
     return;
   }
 
-  for my $client_id (keys %{$self->{clients}}) {
-    my $socket = $self->{clients}{$client_id}{socket};
+  for my $client_id (keys %{$self->{client_transports}}) {
+    my $socket = $self->{client_transports}{$client_id}{socket};
     if (!(defined $socket && defined fileno($socket))) {
       next;
     }

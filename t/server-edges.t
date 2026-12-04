@@ -13,6 +13,7 @@ use lib grep { -d $_ } (
 
 use Overnet::Authority::HostedChannel;
 use Overnet::Core::Nostr;
+use Overnet::Core::PrivateMessaging ();
 use Socket ();
 use TestIRCServer;
 
@@ -840,6 +841,65 @@ subtest 'list machinery falls back through view, state, and discovery' => sub {
   is [$plain->_list_channels('#other')],    [],         'the target filter excludes other channels';
 };
 
+subtest 'registration provisions one local DM identity and a separate runtime route' => sub {
+  my $server = _plain_server();
+  my $client = _client($server, 21, 'alice', registered => 0, cap_negotiation_active => 1);
+  is $server->_register_client_if_ready($client), 0, 'CAP hold prevents registration';
+  ok !exists $client->{dm_key}, 'CAP hold does not allocate a DM identity';
+  $client->{cap_negotiation_active} = 0;
+  $client->{sasl_mechanism} = 'NOSTR';
+  is $server->_register_client_if_ready($client), 0, 'an active SASL exchange still prevents registration';
+  ok !exists $client->{dm_key}, 'SASL hold does not allocate a DM identity';
+  is $server->requests, [], 'blocked registration makes no runtime request';
+
+  my @observed;
+  $server->request_handler(sub {
+    my (%req) = @_;
+    if ($req{method} eq 'subscriptions.open') {
+      push @observed, [
+        $client->{registered},
+        defined($client->{dm_key}) ? 1 : 0,
+        scalar grep { /\b001\b/mxs } @{$server->lines_for(21)},
+      ];
+    }
+    return;
+  });
+  delete $client->{sasl_mechanism};
+  is $server->_register_client_if_ready($client), 1, 'negotiation complete registers normally';
+  is \@observed, [[1, 1, 1]], 'identity and welcome exist before route RPC';
+  is $server->requests, [{
+    method => 'subscriptions.open',
+    params => {subscription_id => 'dm:21', query => {overnet_ot => 'chat.dm', overnet_oid => 'irc:overnet:dm:alice'}},
+  }], 'registration sends only the opaque route ID and query, never the key';
+  my $key = $client->{dm_key};
+  is $server->_register_client_if_ready($client), 0, 'duplicate registration is not replayed';
+  is $server->_ensure_client_dm_subscription(21), 'dm:21', 'same route can be requested idempotently';
+  is scalar(@{$server->requests}), 1, 'same nick sends no duplicate open';
+  $client->{nick} = 'alicia';
+  $server->_ensure_client_dm_subscription(21);
+  is $client->{dm_key}, $key, 'route change leaves the local identity untouched';
+  is [@{$server->requests}[1..2]], [
+    {method => 'subscriptions.close', params => {subscription_id => 'dm:21'}},
+    {method => 'subscriptions.open',
+      params => {subscription_id => 'dm:21', query => {overnet_ot => 'chat.dm', overnet_oid => 'irc:overnet:dm:alicia'}}},
+  ], 'route change closes the old query before opening the new query under the same ID';
+  $server->_disconnect_client(21);
+  is $server->requests->[-1], {method => 'subscriptions.close', params => {subscription_id => 'dm:21'}},
+    'ordinary disconnect closes the runtime route';
+  ok !exists $server->{clients}{21}, 'ordinary disconnect removes local logical client state';
+};
+
+subtest 'DM route failure never records a successful open' => sub {
+  my $server = _plain_server();
+  my $client = _client($server, 22, 'bob');
+  $server->request_handler(sub { die "fixture route open error\n" });
+  like dies { $server->_ensure_client_dm_subscription(22) }, qr/fixture route open error/,
+    'existing runtime error propagates unchanged';
+  ok !exists $client->{dm_subscription_id} && !exists $client->{dm_object_id},
+    'an unacknowledged subscription is not recorded as open';
+  ok !exists $client->{dm_key}, 'route RPC alone does not generate an identity';
+};
+
 subtest 'subscription rendering and DM subscriptions cover their edges' => sub {
   my $server = _plain_server();
   my $alice  = _client($server, 1, 'alice');
@@ -1135,6 +1195,63 @@ subtest 'opaque transport and e2ee body guards reject bad shapes' => sub {
     'a mapped DM candidate emits through the input pipeline';
   ok scalar(grep { $_->{method} eq 'overnet.emit_private_message' } @{$mapped_dm->requests}),
     'the mapped DM candidate is emitted as a private message';
+};
+
+subtest 'local DM wrapping submits only the resolved gift wrap and existing validation data' => sub {
+  my $server = _plain_server();
+  my $alice = _client($server, 1, 'alice');
+  my $bob = _client($server, 2, 'bob', registered => 0);
+  my $other = _client($server, 3, 'other');
+  my $candidate = {
+    content => JSON::encode_json({
+      provenance => {type => 'adapted', protocol => 'irc', origin => 'irc:overnet',
+        external_identity => 'alice', limitations => []},
+      body => {text => 'synthetic hello'},
+    }),
+    tags => [
+      ['overnet_ot', 'chat.dm'],
+      ['overnet_oid', 'irc:overnet:dm:bob'],
+      ['overnet_et', 'chat.dm_message'],
+      ['p', 'a' x 64],
+    ],
+  };
+  like dies { $server->_emit_private_message_candidate($candidate, originating_client_id => 999) },
+    qr/Unknown originating_client_id/, 'an unknown source cannot use wrapping';
+  $alice->{registered} = 0;
+  like dies { $server->_emit_private_message_candidate($candidate, originating_client_id => 1) },
+    qr/sender must be registered/, 'unregistered source cannot use wrapping';
+  ok !exists $alice->{dm_key}, 'denied source gets no DM identity';
+  $alice->{registered} = 1;
+  like dies { $server->_emit_private_message_candidate($candidate, originating_client_id => 1) },
+    qr/recipient must be registered/, 'an unregistered target cannot receive wrapped output';
+  ok !exists $bob->{dm_key}, 'denied target gets no DM identity';
+  is $server->requests, [], 'denied calls never submit a wrap';
+
+  $bob->{registered} = 1;
+  $server->request_handler(sub {
+    my (%args) = @_;
+    return {accepted => 1, event_id => 'synthetic-id'} if $args{method} eq 'overnet.emit_private_message';
+    return;
+  });
+  is $server->_emit_private_message_candidate($candidate, originating_client_id => 1),
+    {accepted => 1, event_id => 'synthetic-id'}, 'caller receives existing service receipt, not the key or standalone wrap';
+  is scalar(@{$server->requests}), 1, 'exactly one runtime submission';
+  my $request = $server->requests->[0];
+  is $request->{method}, 'overnet.emit_private_message', 'existing runtime boundary is used';
+  my $message = $request->{params}{message};
+  is [sort keys %{$message}], [qw(source transport)], 'only wire transport and expected source evidence sent';
+  my $wrap = {%{$message->{transport}}};
+  my $rumor = delete $wrap->{decrypted_rumor};
+  my $event = Overnet::Core::Nostr->event_from_wire($wrap);
+  ok $event && eval { $event->validate; 1 }, 'outer transport is a signed Nostr event';
+  is $wrap->{kind}, 1059, 'outer event is a gift wrap';
+  is [map { $_->[1] } grep { $_->[0] eq 'p' } @{$wrap->{tags}}], [$bob->{dm_key}->pubkey_hex],
+    'recipient comes from the registered IRC nick, not an incoming key tag';
+  is $rumor->{pubkey}, $alice->{dm_key}->pubkey_hex, 'rumor is authenticated as the resolved local sender';
+  my $validation = Overnet::Core::PrivateMessaging::validate_transport($message);
+  ok $validation->{valid}, 'existing runtime semantic validator accepts the same envelope';
+  is $validation->{object_id}, 'irc:overnet:dm:bob', 'validation retains the intended IRC route';
+  ok !exists $other->{dm_key}, 'wrap leaves an unrelated client untouched';
 };
 
 subtest 'outbound decoration and tag parsing cover their corners' => sub {
@@ -1456,8 +1573,8 @@ subtest 'send failures tear down or croak' => sub {
   my $server = _plain_server();
   socketpair my $near, my $far, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
     or die "socketpair: $!";
-  my $alice = _client($server, 1, 'alice');
-  $alice->{socket} = $near;
+  _client($server, 1, 'alice');
+  $server->{client_transports}{1} = {socket => $near, read_buffer => q{}};
   close $far;
   my $sent = Overnet::Program::IRC::Server::_send_client_line($server, 1, 'PING :one');
   $sent = Overnet::Program::IRC::Server::_send_client_line($server, 1, 'PING :two') if $sent;
@@ -1467,8 +1584,8 @@ subtest 'send failures tear down or croak' => sub {
   my $croaking = _plain_server();
   socketpair my $left, my $right, Socket::AF_UNIX(), Socket::SOCK_DGRAM(), 0
     or die "socketpair: $!";
-  my $bob = _client($croaking, 2, 'bob');
-  $bob->{socket} = $left;
+  _client($croaking, 2, 'bob');
+  $croaking->{client_transports}{2} = {socket => $left, read_buffer => q{}};
   close $right;
   like dies { Overnet::Program::IRC::Server::_send_client_line($croaking, 2, 'PING :x') },
     qr/failed\ to\ write\ IRC\ line/mxs, 'an unwritable socket croaks';

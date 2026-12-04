@@ -1,0 +1,381 @@
+use strictures 2;
+use Test2::V0;
+use Digest::SHA qw(sha256_hex);
+use File::Temp qw(tempdir);
+use FindBin;
+use IPC::Open3 qw(open3);
+use IO::Select;
+use IO::Socket::INET;
+use MIME::Base64 qw(decode_base64 encode_base64);
+use Overnet::Core::Nostr;
+use Overnet::Authority::Delegation;
+use IO::Socket::SSL qw(SSL_VERIFY_PEER);
+use IO::Socket::SSL::Utils qw(CERT_create CERT_free KEY_free PEM_cert2file PEM_key2file);
+use JSON ();
+use POSIX qw(WNOHANG);
+use Symbol qw(gensym);
+use Time::HiRes qw(time sleep);
+
+plan skip_all => 'private opt-in service proof' if !$ENV{OVERNET_TEST_IRC_NAMES_WORKER};
+$SIG{ALRM} = sub { die "installed relay handoff fixture exceeded its overall deadline" };
+alarm 75;
+
+my $root = tempdir(CLEANUP => 1);
+my $desired = "$root/desired";
+my $health = "$root/health";
+my $receipt = "$root/worker-status";
+my $program = $ENV{OVERNET_TEST_IRC_SERVICE_BIN} || "$FindBin::Bin/../bin/overnet-irc-server";
+my $pid;
+my @children;
+END {
+  local $?;
+  for my $pid (reverse @children) {
+    kill 'TERM', $pid;
+    for (1 .. 100) {
+      last if waitpid($pid, WNOHANG) != 0;
+      sleep 0.03;
+    }
+    if (waitpid($pid, WNOHANG) == 0) {
+      kill 'KILL', $pid;
+      waitpid($pid, 0);
+    }
+  }
+}
+
+sub release {
+  my ($mode, %args) = @_;
+  die "unknown fixture mode" if $mode !~ /\A(?:rotate|descending|badrestore)\z/mxs;
+  my $source = <<"MODE" . <<'WORKER';
+my \$mode = '$mode';
+MODE
+use strictures 2;
+use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime);
+use Overnet::Program::LiveHandoff::WorkerIPC;
+my ($generation) = @ARGV;
+my $wire = Overnet::Program::LiveHandoff::WorkerIPC->new(
+  reader => \*STDIN, writer => \*STDOUT, generation => $generation,
+);
+while (1) {
+  my $deadline = clock_gettime(CLOCK_MONOTONIC) + 30;
+  my $request = eval { $wire->_receive($deadline) } or exit 0;
+  exit 2 if $request->{generation} ne $generation;
+  my ($op, $arg) = @{$request}{qw(operation body)};
+  my $reply;
+  if ($op eq 'ready') {
+    $reply = 'ready';
+  } elsif ($op eq 'snapshot') {
+    $reply = 'names-v1';
+  } elsif ($op eq 'restore') {
+    exit 3 if $mode eq 'badrestore' || $arg ne 'names-v1';
+    $reply = 'stored';
+  } elsif ($op eq 'dispatch') {
+    exit 4 if ref $arg ne 'HASH' || keys %{$arg} != 2
+      || $arg->{kind} ne 'order-irc-names' || ref $arg->{names} ne 'ARRAY';
+    my @names = sort @{$arg->{names}};
+    $reply = $mode eq 'descending' ? [reverse @names] : [@names[1 .. $#names], $names[0]];
+  }
+  $wire->_send({%{$request}, body => $reply}, $deadline);
+}
+WORKER
+  my $digest = sha256_hex($source);
+  if ($args{operator}) {
+    my $input = "$root/operator-artifact";
+    open my $artifact, '>:raw', $input or die "write operator fixture";
+    print {$artifact} $source, ($args{damaged} ? "\n# damaged\n" : q{}) or die "write operator fixture";
+    close $artifact or die "close operator fixture";
+    my $errors = gensym;
+    my $operator = open3(my $in, my $out, $errors, "$FindBin::Bin/../deploy/podman/install.sh",
+      '--stage-worker', $input, $digest);
+    close $in;
+    my $io = IO::Select->new($out, $errors);
+    my $until = time() + 20;
+    my $output = q{};
+    while ($io->count && time() < $until && length($output) <= 1024) {
+      for my $handle ($io->can_read(0.05)) {
+        my $count = sysread($handle, my $chunk, 512);
+        if (!$count) {
+          $io->remove($handle);
+          next;
+        }
+        $output .= $chunk;
+      }
+    }
+    if ($io->count) {
+      kill 'TERM', $operator;
+      waitpid($operator, 0);
+      die "operator receipt observation exceeded fixture budget";
+    }
+    waitpid($operator, 0);
+    return [$? >> 8, $output, $digest];
+  }
+  my $artifact = "$root/$digest.pl";
+  open my $script, '>', "$root/pending-worker" or die "write fixture release";
+  print {$script} $source, ($args{damaged} ? "\n# bad digest\n" : q{}) or die "write fixture release";
+  close $script or die "close fixture release";
+  chmod 0400, "$root/pending-worker" or die "protect fixture release";
+  rename "$root/pending-worker", $artifact or die "stage fixture worker";
+  open my $selector, '>', "$root/pending" or die "write fixture selector";
+  print {$selector} "$digest\n" or die "write fixture selector";
+  close $selector or die "close fixture selector";
+  rename "$root/pending", $desired or die "select fixture worker";
+}
+
+sub send_line {
+  my ($socket, $line) = @_;
+  my $wire = "$line\r\n";
+  my $size = $socket->syswrite($wire);
+  die "short fixture TLS write" if !defined $size || $size != length $wire;
+  return;
+}
+
+sub read_line {
+  my ($socket, $until) = @_;
+  my $line = q{};
+  while (time() < $until && length $line < 1024) {
+    next if !$socket->pending && !IO::Select->new($socket)->can_read(0.05);
+    my $n = $socket->sysread(my $byte, 1);
+    next if !defined($n) && $socket->want_read;
+    die "fixture TLS closed" if !$n;
+    return $line if $byte eq "\n";
+    $line .= $byte;
+  }
+  die "fixture TLS line deadline";
+}
+
+sub read_until {
+  my ($socket, $pattern) = @_;
+  my $until = time() + 4;
+  my @lines;
+  while (time() < $until && @lines < 40) {
+    my $line = read_line($socket, $until);
+    push @lines, $line;
+    return \@lines if $line =~ $pattern;
+  }
+  die "fixture did not see expected IRC line";
+}
+
+sub names {
+  my ($sock) = @_;
+  send_line($sock, 'NAMES #room');
+  return join "\n", @{read_until($sock, qr/\b366\b/)};
+}
+
+sub start_authority_relay {
+  my ($relay_script, $users) = @_;
+  require Net::Nostr::Client;
+  require Net::Nostr::Group;
+  my $reserve = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1)
+    or die "reserve loopback relay fixture";
+  my $port = $reserve->sockport;
+  close $reserve;
+  my $url = "ws://127.0.0.1:$port";
+  my $snapshot_key = Overnet::Core::Nostr->generate_key;
+  my $errors = gensym;
+  my $relay = open3(my $input, my $output, $errors, $^X, $relay_script,
+    '--host', '127.0.0.1', '--port', $port, '--relay-url', $url,
+    '--snapshot-pubkey', $snapshot_key->pubkey_hex, '--store-file', "$root/relay-store.json");
+  push @children, $relay;
+  close $input;
+  my $ready;
+  for (1 .. 100) {
+    $ready = eval {
+      my $probe = Net::Nostr::Client->new;
+      $probe->connect($url);
+      $probe->disconnect;
+      1;
+    };
+    last if $ready;
+    sleep 0.03;
+  }
+  if (!$ready) {
+    my $diag = q{};
+    sysread($errors, $diag, 1024) if IO::Select->new($errors)->can_read(0);
+    die "actual authority relay unavailable: $diag";
+  }
+  my $now = int(time()) - 10;
+  my @members = map { $users->{$_}->pubkey_hex } qw(alice bob carol);
+  my @seed = (
+    Net::Nostr::Group->metadata(pubkey => $snapshot_key->pubkey_hex, group_id => 'room', created_at => $now, closed => 1),
+    Net::Nostr::Group->admins(pubkey => $snapshot_key->pubkey_hex, group_id => 'room', created_at => $now + 1,
+      members => [{pubkey => $members[0], roles => ['irc.operator']}]),
+    Net::Nostr::Group->members(pubkey => $snapshot_key->pubkey_hex, group_id => 'room', created_at => $now + 2, members => \@members),
+  );
+  for my $item (@seed) {
+    my $plain = $item->to_hash;
+    my $event = $snapshot_key->create_event_hash(map { $_ => $plain->{$_} } qw(kind created_at tags content));
+    my $published = Overnet::Core::Nostr->publish_event(relay_url => $url, event => $event, timeout_ms => 1000);
+    ok($published->{accepted}, 'actual loopback authority relay accepts signed enrollment snapshot');
+  }
+  return {url => $url, pid => $relay, output => $output, errors => $errors, snapshot => $snapshot_key->pubkey_hex};
+}
+
+sub register_with_sasl {
+  my ($socket, $nick, $key, $url) = @_;
+  send_line($socket, 'CAP LS 302');
+  read_until($socket, qr/\bLS\b[^\r]*\bsasl\b/);
+  send_line($socket, 'CAP REQ :sasl');
+  read_until($socket, qr/\bACK\s+:sasl/);
+  send_line($socket, "NICK $nick");
+  send_line($socket, "USER $nick 0 * :$nick");
+  send_line($socket, 'AUTHENTICATE NOSTR');
+  my $until = time() + 5;
+  my $payload = q{};
+  for (1 .. 10) {
+    my $line = read_line($socket, $until);
+    next if $line !~ /\AAUTHENTICATE ([A-Za-z0-9+\/=]+)\r\z/;
+    my $chunk = $1;
+    $payload .= $chunk if $chunk ne '+';
+    last if length($chunk) < 400;
+  }
+  my $challenge = JSON::decode_json(decode_base64($payload));
+  is($challenge->{relay_url}, $url, "$nick SASL challenge binds the exact local relay");
+  my $auth = Overnet::Authority::Delegation->create_auth_event(
+    key => $key, challenge => $challenge->{challenge}, scope => $challenge->{scope},
+  );
+  my $grant = Overnet::Authority::Delegation->create_delegation_grant_event(
+    key => $key, relay_url => $url, scope => $challenge->{scope}, delegate_pubkey => $challenge->{delegate_pubkey},
+    session_id => $challenge->{session_id}, expires_at => $challenge->{expires_at}, kind => $challenge->{grant_kind}, nick => $nick,
+  );
+  my $wire = encode_base64(JSON::encode_json({auth_event => $auth, delegate_event => $grant}), q{});
+  my @chunks = $wire =~ /.{1,400}/g;
+  push @chunks, '+' if length($chunks[-1]) == 400;
+  send_line($socket, "AUTHENTICATE $_") for @chunks;
+  my $sasl = join q{}, @{read_until($socket, qr/\b90[34]\b/)};
+  like($sasl, qr/\b903\b/, "$nick authenticates via actual relay delegation");
+  die "actual IRC SASL rejected fixture grant" if $sasl !~ /\b903\b/;
+  send_line($socket, 'CAP END');
+  my $registered = join q{}, @{read_until($socket, qr/\b376\b|\b422\b/)};
+  like($registered, qr/\b001\b/, "$nick registers only after real TLS SASL");
+  return $grant->{id};
+}
+
+my ($ca, $ca_key) = CERT_create(CA => 1, subject => {commonName => 'loopback-only'});
+my ($cert, $server_key) = CERT_create(issuer => [$ca, $ca_key], purpose => 'server',
+  subject => {commonName => 'localhost'}, subjectAltNames => [['DNS', 'localhost']]);
+PEM_cert2file($ca, "$root/ca.pem") or die "write fixture CA";
+PEM_cert2file($cert, "$root/cert.pem") or die "write fixture certificate";
+PEM_key2file($server_key, "$root/key.pem") or die "write fixture key";
+CERT_free($_) for ($ca, $cert);
+KEY_free($_) for ($ca_key, $server_key);
+release('descending');
+my %keys = map { $_ => Overnet::Core::Nostr->generate_key } qw(alice bob carol);
+my $relay = $ENV{OVERNET_TEST_IRC_RELAY_SCRIPT}
+  ? start_authority_relay($ENV{OVERNET_TEST_IRC_RELAY_SCRIPT}, \%keys) : undef;
+my %grants;
+{
+  local $ENV{OVERNET_EXPERIMENT_IRC_WORKER_SELECTOR} = $desired;
+  local $ENV{OVERNET_EXPERIMENT_IRC_WORKER_RELEASES} = $root;
+  local $ENV{OVERNET_EXPERIMENT_IRC_WORKER_STATUS} = $receipt;
+  my $errors = gensym;
+  $pid = open3(my $in, my $out, $errors, $^X, $program, 'service',
+    '--listen-host', '127.0.0.1', '--listen-port', '0',
+    '--health-file', $health, '--signing-key-file', "$root/signing.pem",
+    '--tls', '--tls-cert-chain-file', "$root/cert.pem", '--tls-private-key-file', "$root/key.pem",
+    ($relay ? ('--group-host', 'groups.example.test', '--channel-group', '#room=room',
+      '--snapshot-pubkey', $relay->{snapshot}, '--authority-relay-url', $relay->{url},
+      '--authority-relay-poll-interval-ms', 50, '--authority-relay-query-timeout-ms', 1000) : ()));
+  push @children, $pid;
+  my $details;
+  for (1 .. 160) {
+    if (open my $fh, '<', $health) {
+      my $data = do { local $/; <$fh> };
+      close $fh;
+      $details = eval { JSON::decode_json($data)->{details} };
+      last if $details && $details->{listen_port};
+    }
+    sleep 0.03;
+  }
+  if (!$details || !$details->{listen_port}) {
+    my $readable = IO::Select->new($errors)->can_read(0);
+    my $diagnostic = q{};
+    sysread($errors, $diagnostic, 4096) if $readable;
+    die "actual IRC service did not become ready: $diagnostic";
+  }
+  my @clients;
+  for my $nick (qw(alice bob carol)) {
+    my $socket = IO::Socket::SSL->new(PeerAddr => '127.0.0.1', PeerPort => $details->{listen_port},
+      SSL_ca_file => "$root/ca.pem", SSL_verify_mode => SSL_VERIFY_PEER,
+      SSL_verifycn_name => 'localhost', SSL_verifycn_scheme => 'http', Timeout => 3)
+      or die "actual service TLS connection failed: $IO::Socket::SSL::SSL_ERROR";
+    if ($relay) {
+      $grants{$nick} = register_with_sasl($socket, $nick, $keys{$nick}, $relay->{url});
+    } else {
+      send_line($socket, "NICK $nick");
+      send_line($socket, "USER $nick 0 * :$nick");
+      read_until($socket, qr/\b376\b|\b422\b/);
+    }
+    send_line($socket, 'JOIN #room');
+    read_until($socket, qr/\b366\b/);
+    push @clients, $socket;
+  }
+  my ($alice, $bob) = @clients;
+  my @connections = map { [fileno($_), $_->sockport, $_->peerport, $_->get_fingerprint] } @clients;
+  like(names($alice), qr/\b353\b[^\n]*:carol bob [@+]?alice\r/, 'initial artifact orders the real IRC NAMES response');
+  my $damaged = release('rotate', damaged => 1, operator => 1);
+  is($damaged->[0], 65, 'installer rejects damaged artifact before selecting it');
+  like($damaged->[1], qr/selector was not changed/, 'operator can distinguish local digest rejection');
+
+  sleep 0.65;
+  like(names($alice), qr/\b353\b[^\n]*:carol bob [@+]?alice\r/, 'bad digest leaves the initial worker active');
+  my $failed = release('badrestore', operator => 1);
+  is($failed->[0], 65, 'installer receives a definitive rejected outcome');
+  like($failed->[1], qr/Rejected \Q$failed->[2]\E \(request [0-9a-f]{32}\): candidate-failed/,
+    'operator rejection names the exact expected digest and request');
+
+  sleep 0.65;
+  like(names($alice), qr/\b353\b[^\n]*:carol bob [@+]?alice\r/, 'restore failure leaves the initial worker active');
+  send_line($alice, 'PRIVMSG #room :chat before healthy swap');
+  my @after_abort = @{read_until($bob, qr/PRIVMSG #room :chat before healthy swap/)};
+  send_line($bob, 'PING :after-abort-barrier');
+  push @after_abort, @{read_until($bob, qr/PONG :after-abort-barrier/)};
+  is(scalar(grep { /PRIVMSG #room :chat before healthy swap/ } @after_abort), 1,
+    'one message arrives on the original TLS socket after rejecting the candidate');
+
+  my $committed = release('rotate', operator => 1);
+  is($committed->[0], 0, 'installer exits successfully only after actual promotion');
+  like($committed->[1], qr/Committed \Q$committed->[2]\E \(request [0-9a-f]{32}\)/,
+    'operator success identifies the requested digest');
+  my $repeat = release('rotate', operator => 1);
+  is($repeat->[0], 0, 'installer can confirm an already-active release');
+  isnt($repeat->[1], $committed->[1], 'same digest gets a fresh request rather than a stale prior receipt');
+  my $ordered = q{};
+  for (1 .. 20) {
+    $ordered = names($alice);
+    last if $ordered =~ /:bob carol [@+]?alice\r/;
+    sleep 0.10;
+  }
+  like($ordered, qr/\b353\b[^\n]*:bob carol [@+]?alice\r/, 'new artifact changes real registered NAMES operation');
+  send_line($bob, 'PRIVMSG #room :chat after healthy swap');
+  my @after_commit = @{read_until($alice, qr/PRIVMSG #room :chat after healthy swap/)};
+  send_line($alice, 'PING :after-commit-barrier');
+  push @after_commit, @{read_until($alice, qr/PONG :after-commit-barrier/)};
+  is(scalar(grep { /PRIVMSG #room :chat after healthy swap/ } @after_commit), 1,
+    'one reverse-direction message arrives on the original TLS socket after commit');
+  if ($relay) {
+    my $topic = 'installed handoff relay topic';
+    send_line($alice, "TOPIC #room :$topic");
+    my $seen = join q{}, @{read_until($bob, qr/TOPIC #room :\Q$topic\E/)};
+    like($seen, qr/TOPIC #room :\Q$topic\E/, 'original Bob TLS connection receives delegated post-swap TOPIC');
+    open my $store, '<:raw', "$root/relay-store.json" or die "read actual fixture relay store";
+    my $count = sysread($store, my $records, 131_073);
+    close $store or die "close actual fixture relay store";
+    die "fixture relay store exceeds observation budget" if !defined $count || $count > 131_072;
+    my @topics = map {
+      my $record = JSON::decode_json($_);
+      ref($record) eq 'ARRAY' && $record->[0] eq '+' && ($record->[1]{kind} || 0) == 9002 ? ($record->[1]) : ()
+    } grep {length} split /\n/mxs, $records;
+    my @matching = grep {
+      my %tag = map { $_->[0] => $_->[1] } @{$_->{tags}};
+      ($tag{topic} || q{}) eq $topic && ($tag{overnet_actor} || q{}) eq $keys{alice}->pubkey_hex
+        && ($tag{overnet_authority} || q{}) eq $grants{alice};
+    } @topics;
+    is(scalar @matching, 1, 'same real authority relay persisted TOPIC under the original signed grant');
+    ok(kill(0, $relay->{pid}), 'initial independent authority relay process still runs');
+  }
+  is([map { [fileno($_), $_->sockport, $_->peerport, $_->get_fingerprint] } @clients], \@connections,
+    'original TLS descriptors, connection ports, and verified certificate identities are unchanged');
+  ok(kill(0, $pid), 'original IRC service process still runs');
+  $_->close(SSL_no_shutdown => 1) for @clients;
+}
+alarm 0;
+done_testing;
