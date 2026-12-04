@@ -1,0 +1,58 @@
+name: IRC reference verification / container-build
+
+on:
+  push:
+    branches: [kestrel/irc-ref-irc-tidy-checks-17021f3]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    name: Build and smoke-test the IRC server image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kestrel-foss-agent/overnet-perl
+          ref: dbabe81cbf3ea62139692900a9b1eab5f606eed3
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: irc-server
+          ref: 75cd027fd0d83e7b668e2362baea5f23af9bb592
+          persist-credentials: false
+
+      - name: Verify exact Core and IRC product trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'HEAD^{tree}')" = 46431372cdc9039bb13aa555fa9bb824e0fa108e
+          test "$(git -C irc-server rev-parse 'HEAD^{tree}')" = 12f3035f0373af634eef068dcfc847ea21807f55
+
+      - name: Ensure the Podman Quadlet generator is installed
+        run: |
+          if ! test -x /usr/libexec/podman/quadlet \
+            && ! test -x /usr/lib/systemd/system-generators/podman-system-generator \
+            && ! test -x /usr/lib/systemd/user-generators/podman-user-generator; then
+            sudo apt-get update
+            sudo apt-get install --yes --reinstall podman
+          fi
+
+      - name: Podman version
+        run: podman version
+
+      - name: Build the IRC server image
+        run: |
+          podman build \
+            --file irc-server/deploy/podman/Containerfile \
+            --tag overnet-irc:ci \
+            "$GITHUB_WORKSPACE"
+
+      - name: Smoke-test the IRC server image
+        run: irc-server/deploy/podman/smoke-test.sh overnet-irc:ci
+
+      - name: Validate the Quadlet units
+        run: irc-server/deploy/podman/quadlet-check.sh
