@@ -401,6 +401,21 @@ sub _fake_runtime {
   $record->{quit_closed} = defined(<$socket>) ? 0 : 1;
   close $socket;
 
+  # This client stays connected and never sends QUIT or reconnects. The
+  # negative control makes shutdown distinguishable from a future handoff.
+  my $witness = IO::Socket::INET->new(
+    PeerAddr => '127.0.0.1',
+    PeerPort => $port,
+    Proto    => 'tcp',
+  ) or die "connect shutdown witness: $!";
+  binmode $witness;
+  $witness->autoflush(1);
+  print {$witness} "NICK witness\r\nUSER witness 0 * :Witness\r\n";
+  _child_respond($to_server, _child_read_frame($from_server));
+  _child_read_socket_until($witness, qr/\ 001\ /mxs, $record->{witness} = []);
+  print {$witness} "PING before-shutdown\r\n";
+  _child_read_socket_until($witness, qr/\APONG\ :before-shutdown\z/mxs, $record->{witness});
+
   _child_send_frame($to_server, {type => 'request', id => 'shutdown-1', method => 'runtime.shutdown', params => {},},);
   while (1) {
     my $message = _child_read_frame($from_server);
@@ -409,6 +424,14 @@ sub _fake_runtime {
       last;
     }
   }
+  {
+    local $! = 0;
+    while (defined(my $line = <$witness>)) {
+      push @{$record->{witness}}, $line;
+    }
+    $record->{shutdown_eof} = $! ? 0 : 1;
+  }
+  close $witness;
 
   return 1;
 }
@@ -482,6 +505,10 @@ subtest 'run serves a live IRC session over the runtime protocol' => sub {
   is $record->{tls_closed},  1, 'the TLS probe connection was closed';
   is $record->{quit_closed}, 1, 'the QUIT closed the client connection';
   is $record->{shutdown_ok}, 1, 'the runtime shutdown was acknowledged';
+  ok scalar(grep {/\ 001\ .*witness/mxs} @{$record->{witness} || []}), 'shutdown witness registered';
+  ok scalar(grep {/\APONG\ :before-shutdown\z/mxs} @{$record->{witness} || []}),
+    'the original witness connection was usable immediately before shutdown';
+  is $record->{shutdown_eof}, 1, 'runtime shutdown closes the original connection without client QUIT';
 };
 
 my $live_cert_path    = File::Spec->catfile($tmpdir, 'live-tls-cert.pem');
