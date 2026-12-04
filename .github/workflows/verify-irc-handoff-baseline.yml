@@ -1,0 +1,112 @@
+name: Verify IRC shutdown baseline
+
+on:
+  push:
+    branches: [kestrel/verify-irc-handoff-baseline]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        perl: ['5.40', 'latest']
+    name: Perl ${{ matrix.perl }}
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/relay-perl/lib
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: overnet-project/overnet-perl
+          ref: e0404aa8671eebd44faf8ba8a4831170541dacfd
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          path: irc-server
+          ref: 7334dc4aada79178958c99ba72303df7f0de724f
+          persist-credentials: false
+
+      - name: Verify exact IRC candidate
+        run: test "$(git -C irc-server rev-parse HEAD)" = 7334dc4aada79178958c99ba72303df7f0de724f
+
+      - uses: shogo82148/actions-setup-perl@v1
+        id: setup-perl
+        with:
+          perl-version: ${{ matrix.perl }}
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/perl5
+          key: perl-${{ steps.setup-perl.outputs.perl-version }}-${{ hashFiles('irc-server/Makefile.PL', 'irc-server/.github/workflows/test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --installdeps ./relay-perl
+          cpanm --local-lib ~/perl5 --installdeps ./irc-server
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+
+      - name: Run tests
+        working-directory: irc-server
+        run: |
+          prove -r -l -v t/
+          prove -r -l -v xt/author/
+
+  devel-cover:
+    runs-on: ubuntu-latest
+    name: Devel::Cover gate
+    timeout-minutes: 90
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/relay-perl/lib
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: overnet-project/overnet-perl
+          ref: e0404aa8671eebd44faf8ba8a4831170541dacfd
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          path: irc-server
+          ref: 7334dc4aada79178958c99ba72303df7f0de724f
+          persist-credentials: false
+
+      - name: Verify exact IRC candidate
+        run: test "$(git -C irc-server rev-parse HEAD)" = 7334dc4aada79178958c99ba72303df7f0de724f
+
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: '5.40'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/perl5
+          key: perl-devel-cover-5.40-${{ hashFiles('irc-server/Makefile.PL', 'irc-server/.github/workflows/test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --installdeps ./relay-perl
+          cpanm --local-lib ~/perl5 --installdeps ./irc-server
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+          cpanm --local-lib ~/perl5 --notest Devel::Cover
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+
+      - name: Enforce per-file coverage floors
+        working-directory: irc-server
+        env:
+          OVERNET_COVERAGE: '1'
+        run: prove -l -v xt/author/devel-cover.t
