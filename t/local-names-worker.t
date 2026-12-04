@@ -18,17 +18,26 @@ use Time::HiRes qw(time sleep);
 
 plan skip_all => 'private opt-in service proof' if !$ENV{OVERNET_TEST_IRC_NAMES_WORKER};
 $SIG{ALRM} = sub { die "installed relay handoff fixture exceeded its overall deadline" };
-alarm 75;
+alarm 110;
 
-my $root = tempdir(CLEANUP => 1);
-my $desired = "$root/desired";
-my $health = "$root/health";
-my $receipt = "$root/worker-status";
+my $root = tempdir(CLEANUP => 1, ($ENV{OVERNET_QUADLET_WORKDIR} ? (DIR => $ENV{OVERNET_QUADLET_WORKDIR}) : ()));
+my $worker_root = "$root/worker";
+my $state_root = "$root/state";
+my $tls_root = "$root/tls";
+my $relay_root = "$root/relay";
+mkdir $_ or die "create fixture subdirectory" for ($worker_root, $state_root, $tls_root, $relay_root);
+my $desired = "$worker_root/desired";
+my $health = "$state_root/health";
+my $receipt = "$state_root/worker-status";
+my $quadlet = $ENV{OVERNET_TEST_IRC_QUADLET};
+my $port_override;
+my $container_identity;
 my $program = $ENV{OVERNET_TEST_IRC_SERVICE_BIN} || "$FindBin::Bin/../bin/overnet-irc-server";
 my $pid;
 my @children;
 END {
   local $?;
+  eval { quadlet_action('cleanup'); 1 } if $quadlet;
   for my $pid (reverse @children) {
     kill 'TERM', $pid;
     for (1 .. 100) {
@@ -106,18 +115,20 @@ WORKER
       die "operator receipt observation exceeded fixture budget";
     }
     waitpid($operator, 0);
-    return [$? >> 8, $output, $digest];
+    my $exit = $? >> 8;
+    diag("operator exit=$exit: $output") if $quadlet;
+    return [$exit, $output, $digest];
   }
-  my $artifact = "$root/$digest.pl";
-  open my $script, '>', "$root/pending-worker" or die "write fixture release";
+  my $artifact = "$worker_root/$digest.pl";
+  open my $script, '>', "$worker_root/pending-worker" or die "write fixture release";
   print {$script} $source, ($args{damaged} ? "\n# bad digest\n" : q{}) or die "write fixture release";
   close $script or die "close fixture release";
-  chmod 0400, "$root/pending-worker" or die "protect fixture release";
-  rename "$root/pending-worker", $artifact or die "stage fixture worker";
-  open my $selector, '>', "$root/pending" or die "write fixture selector";
+  chmod 0400, "$worker_root/pending-worker" or die "protect fixture release";
+  rename "$worker_root/pending-worker", $artifact or die "stage fixture worker";
+  open my $selector, '>', "$worker_root/pending" or die "write fixture selector";
   print {$selector} "$digest\n" or die "write fixture selector";
   close $selector or die "close fixture selector";
-  rename "$root/pending", $desired or die "select fixture worker";
+  rename "$worker_root/pending", $desired or die "select fixture worker";
 }
 
 sub send_line {
@@ -160,27 +171,56 @@ sub names {
   return join "\n", @{read_until($sock, qr/\b366\b/)};
 }
 
+sub quadlet_action {
+  my ($action, @args) = @_;
+  open my $command, '-|', 'bash', $quadlet, $action, $root, @args
+    or die "launch private Quadlet helper for $action";
+  my $response = q{};
+  while (length($response) <= 4096) {
+    my $count = sysread($command, my $chunk, 4097 - length($response));
+    die "Quadlet helper output read failed" if !defined $count;
+    last if !$count;
+    $response .= $chunk;
+  }
+  close $command or die "Quadlet helper failed: $action";
+  die "Quadlet helper output exceeded test budget" if length($response) > 4096;
+  return $response;
+}
+
+sub reserve_port {
+  my $reserve = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1)
+    or die "reserve fixture loopback port";
+  my $port = $reserve->sockport;
+  close $reserve or die "release fixture port";
+  return $port;
+}
+
 sub start_authority_relay {
   my ($relay_script, $users) = @_;
   require Net::Nostr::Client;
   require Net::Nostr::Group;
-  my $reserve = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1)
-    or die "reserve loopback relay fixture";
-  my $port = $reserve->sockport;
-  close $reserve;
-  my $url = "ws://127.0.0.1:$port";
+  my $port = reserve_port();
+  my $dial_url = "ws://127.0.0.1:$port";
+  my $url = $dial_url;
   my $snapshot_key = Overnet::Core::Nostr->generate_key;
-  my $errors = gensym;
-  my $relay = open3(my $input, my $output, $errors, $^X, $relay_script,
-    '--host', '127.0.0.1', '--port', $port, '--relay-url', $url,
-    '--snapshot-pubkey', $snapshot_key->pubkey_hex, '--store-file', "$root/relay-store.json");
-  push @children, $relay;
-  close $input;
+  my ($relay, $input, $output, $errors);
+  if ($quadlet) {
+    $url = quadlet_action('start-relay', $port, $snapshot_key->pubkey_hex);
+    chomp $url;
+    die "invalid generated test relay URL" if $url !~ /\Aws:\/\/overnet-handoff-[a-z0-9-]+-relay:7448\z/mxs;
+  } else {
+    $errors = gensym;
+    $relay = open3($input, $output, $errors, $^X, $relay_script,
+      '--host', '127.0.0.1', '--port', $port, '--relay-url', $url,
+      '--snapshot-pubkey', $snapshot_key->pubkey_hex, '--store-file', "$relay_root/relay-store.json");
+    push @children, $relay;
+    close $input;
+  }
   my $ready;
   for (1 .. 100) {
     $ready = eval {
       my $probe = Net::Nostr::Client->new;
-      $probe->connect($url);
+      $probe->connect($dial_url);
       $probe->disconnect;
       1;
     };
@@ -189,7 +229,7 @@ sub start_authority_relay {
   }
   if (!$ready) {
     my $diag = q{};
-    sysread($errors, $diag, 1024) if IO::Select->new($errors)->can_read(0);
+    sysread($errors, $diag, 1024) if $errors && IO::Select->new($errors)->can_read(0);
     die "actual authority relay unavailable: $diag";
   }
   my $now = int(time()) - 10;
@@ -203,7 +243,7 @@ sub start_authority_relay {
   for my $item (@seed) {
     my $plain = $item->to_hash;
     my $event = $snapshot_key->create_event_hash(map { $_ => $plain->{$_} } qw(kind created_at tags content));
-    my $published = Overnet::Core::Nostr->publish_event(relay_url => $url, event => $event, timeout_ms => 1000);
+    my $published = Overnet::Core::Nostr->publish_event(relay_url => $dial_url, event => $event, timeout_ms => 1000);
     ok($published->{accepted}, 'actual loopback authority relay accepts signed enrollment snapshot');
   }
   return {url => $url, pid => $relay, output => $output, errors => $errors, snapshot => $snapshot_key->pubkey_hex};
@@ -252,29 +292,37 @@ sub register_with_sasl {
 my ($ca, $ca_key) = CERT_create(CA => 1, subject => {commonName => 'loopback-only'});
 my ($cert, $server_key) = CERT_create(issuer => [$ca, $ca_key], purpose => 'server',
   subject => {commonName => 'localhost'}, subjectAltNames => [['DNS', 'localhost']]);
-PEM_cert2file($ca, "$root/ca.pem") or die "write fixture CA";
-PEM_cert2file($cert, "$root/cert.pem") or die "write fixture certificate";
-PEM_key2file($server_key, "$root/key.pem") or die "write fixture key";
+PEM_cert2file($ca, "$tls_root/ca.pem") or die "write fixture CA";
+PEM_cert2file($cert, "$tls_root/cert.pem") or die "write fixture certificate";
+PEM_key2file($server_key, "$tls_root/key.pem") or die "write fixture key";
 CERT_free($_) for ($ca, $cert);
 KEY_free($_) for ($ca_key, $server_key);
 release('descending');
 my %keys = map { $_ => Overnet::Core::Nostr->generate_key } qw(alice bob carol);
-my $relay = $ENV{OVERNET_TEST_IRC_RELAY_SCRIPT}
+my $relay = $quadlet || $ENV{OVERNET_TEST_IRC_RELAY_SCRIPT}
   ? start_authority_relay($ENV{OVERNET_TEST_IRC_RELAY_SCRIPT}, \%keys) : undef;
 my %grants;
 {
   local $ENV{OVERNET_EXPERIMENT_IRC_WORKER_SELECTOR} = $desired;
-  local $ENV{OVERNET_EXPERIMENT_IRC_WORKER_RELEASES} = $root;
+  local $ENV{OVERNET_EXPERIMENT_IRC_WORKER_RELEASES} = $worker_root;
   local $ENV{OVERNET_EXPERIMENT_IRC_WORKER_STATUS} = $receipt;
-  my $errors = gensym;
-  $pid = open3(my $in, my $out, $errors, $^X, $program, 'service',
+  my ($in, $out, $errors);
+  if ($quadlet) {
+    $port_override = reserve_port();
+    quadlet_action('start-irc', $port_override, $relay->{snapshot});
+    $container_identity = quadlet_action('identity');
+    like($container_identity, qr/\A(?:[0-9a-f]{64} [1-9][0-9]* true\n){2}\z/, 'two actual active rootless container identities');
+  } else {
+    $errors = gensym;
+  $pid = open3($in, $out, $errors, $^X, $program, 'service',
     '--listen-host', '127.0.0.1', '--listen-port', '0',
-    '--health-file', $health, '--signing-key-file', "$root/signing.pem",
-    '--tls', '--tls-cert-chain-file', "$root/cert.pem", '--tls-private-key-file', "$root/key.pem",
+    '--health-file', $health, '--signing-key-file', "$state_root/signing.pem",
+    '--tls', '--tls-cert-chain-file', "$tls_root/cert.pem", '--tls-private-key-file', "$tls_root/key.pem",
     ($relay ? ('--group-host', 'groups.example.test', '--channel-group', '#room=room',
       '--snapshot-pubkey', $relay->{snapshot}, '--authority-relay-url', $relay->{url},
       '--authority-relay-poll-interval-ms', 50, '--authority-relay-query-timeout-ms', 1000) : ()));
   push @children, $pid;
+  }
   my $details;
   for (1 .. 160) {
     if (open my $fh, '<', $health) {
@@ -286,15 +334,15 @@ my %grants;
     sleep 0.03;
   }
   if (!$details || !$details->{listen_port}) {
-    my $readable = IO::Select->new($errors)->can_read(0);
+    my $readable = $errors && IO::Select->new($errors)->can_read(0);
     my $diagnostic = q{};
     sysread($errors, $diagnostic, 4096) if $readable;
     die "actual IRC service did not become ready: $diagnostic";
   }
   my @clients;
   for my $nick (qw(alice bob carol)) {
-    my $socket = IO::Socket::SSL->new(PeerAddr => '127.0.0.1', PeerPort => $details->{listen_port},
-      SSL_ca_file => "$root/ca.pem", SSL_verify_mode => SSL_VERIFY_PEER,
+    my $socket = IO::Socket::SSL->new(PeerAddr => '127.0.0.1', PeerPort => ($port_override || $details->{listen_port}),
+      SSL_ca_file => "$tls_root/ca.pem", SSL_verify_mode => SSL_VERIFY_PEER,
       SSL_verifycn_name => 'localhost', SSL_verifycn_scheme => 'http', Timeout => 3)
       or die "actual service TLS connection failed: $IO::Socket::SSL::SSL_ERROR";
     if ($relay) {
@@ -345,6 +393,26 @@ my %grants;
     sleep 0.10;
   }
   like($ordered, qr/\b353\b[^\n]*:bob carol [@+]?alice\r/, 'new artifact changes real registered NAMES operation');
+  if ($quadlet) {
+    open my $existing, '<', $desired or die "read selected fixture release";
+    my $current = <$existing>;
+    close $existing or die "close selected fixture release";
+    quadlet_action('freeze');
+    my $started = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC());
+    my $timeout = release('descending', operator => 1);
+    my $elapsed = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) - $started;
+    ok($elapsed >= 14 && $elapsed <= 22, sprintf('no-receipt wait stays bounded (%.2fs)', $elapsed));
+    is($timeout->[0], 75, 'paused stable container forces a real bounded no-receipt timeout');
+    like($timeout->[1], qr/No matching receipt for \Q$timeout->[2]\E \(request [0-9a-f]{32}\); result unknown/,
+      'timeout does not pretend to be rejection or success');
+    # Only the test retracts the unobserved desired entry before thawing.
+    open my $restore, '>', "$worker_root/restore-test-selector" or die "write prior test selection";
+    print {$restore} $current or die "restore prior test selection";
+    close $restore or die "close prior test selection";
+    rename "$worker_root/restore-test-selector", $desired or die "publish prior test selection";
+    quadlet_action('thaw');
+    like(names($alice), qr/\b353\b[^\n]*:bob carol [@+]?alice\r/, 'healthy worker still used after timeout resumes');
+  }
   send_line($bob, 'PRIVMSG #room :chat after healthy swap');
   my @after_commit = @{read_until($alice, qr/PRIVMSG #room :chat after healthy swap/)};
   send_line($alice, 'PING :after-commit-barrier');
@@ -356,7 +424,7 @@ my %grants;
     send_line($alice, "TOPIC #room :$topic");
     my $seen = join q{}, @{read_until($bob, qr/TOPIC #room :\Q$topic\E/)};
     like($seen, qr/TOPIC #room :\Q$topic\E/, 'original Bob TLS connection receives delegated post-swap TOPIC');
-    open my $store, '<:raw', "$root/relay-store.json" or die "read actual fixture relay store";
+    open my $store, '<:raw', "$relay_root/relay-store.json" or die "read actual fixture relay store";
     my $count = sysread($store, my $records, 131_073);
     close $store or die "close actual fixture relay store";
     die "fixture relay store exceeds observation budget" if !defined $count || $count > 131_072;
@@ -370,11 +438,16 @@ my %grants;
         && ($tag{overnet_authority} || q{}) eq $grants{alice};
     } @topics;
     is(scalar @matching, 1, 'same real authority relay persisted TOPIC under the original signed grant');
-    ok(kill(0, $relay->{pid}), 'initial independent authority relay process still runs');
+    ok(kill(0, $relay->{pid}), 'initial independent authority relay process still runs') if !$quadlet;
   }
   is([map { [fileno($_), $_->sockport, $_->peerport, $_->get_fingerprint] } @clients], \@connections,
     'original TLS descriptors, connection ports, and verified certificate identities are unchanged');
-  ok(kill(0, $pid), 'original IRC service process still runs');
+  if ($quadlet) {
+    my $after = quadlet_action('identity');
+    is($after, $container_identity, 'original IRC and authority relay container IDs and PIDs are unchanged');
+  } else {
+    ok(kill(0, $pid), 'original IRC service process still runs');
+  }
   $_->close(SSL_no_shutdown => 1) for @clients;
 }
 alarm 0;
