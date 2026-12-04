@@ -495,6 +495,7 @@ sub _handle_runtime_init {
       server_name => $self->{config}{server_name},
     },
   );
+
   # Classify an inherited selector before reporting ready to the operator.
   # A missing optional worker does not change listener availability.
   my $worker = eval { $self->_local_names_worker };
