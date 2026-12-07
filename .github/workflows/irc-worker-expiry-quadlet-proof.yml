@@ -1,0 +1,126 @@
+# Exact disposable fork verification; never installs a production unit.
+name: IRC worker expiry / rootless Quadlet
+on:
+  push:
+    branches: [kestrel/irc-expiry-quadlet-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'kestrel-foss-agent/irc-server'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CORE_REF: 70caec82226013cc0d4ababf7dbbb966ec93d4ec
+      IRC_BASE: 7e4ae24b231f07e5ca7ad22ee912df14d553abd2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: kestrel-foss-agent/overnet-perl
+          ref: 70caec82226013cc0d4ababf7dbbb966ec93d4ec
+          path: core-src
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: irc-src
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7
+        with:
+          perl-version: '5.40'
+
+      - name: Verify exact product sources and construct isolated build context
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C core-src rev-parse HEAD)" = "$CORE_REF"
+          test "$(git -C core-src rev-parse "${CORE_REF}^{tree}")" = 146490131f51f35e338ed3a1424e3bc44ddffdf9
+          test "$(git -C irc-src rev-parse "${IRC_BASE}^{tree}")" = c11f5cc715da7cdaf3f07f9dafd6e8dfc70d0ef1
+          git -C irc-src merge-base --is-ancestor "$IRC_BASE" HEAD
+          git -C irc-src diff --quiet "$IRC_BASE" HEAD -- lib bin Makefile.PL deploy/podman/install.sh deploy/podman/Containerfile deploy/podman/names-worker.pl
+          mkdir -p image-context/irc-server "$RUNNER_TEMP/quadlet-evidence" "$RUNNER_TEMP/quadlet-fixtures"
+          git -C core-src archive "$CORE_REF" core-perl relay-perl adapter-irc-perl | tar -xf - -C image-context
+          git -C irc-src archive "$IRC_BASE" | tar -xf - -C image-context/irc-server
+          printf 'Core=%s\nIRC=%s\nHarness=%s\n' "$CORE_REF" "$IRC_BASE" "$(git -C irc-src rev-parse HEAD)" >"$RUNNER_TEMP/quadlet-evidence/source-refs"
+
+      - name: Prepare a genuine rootless Podman user session
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat /proc/1/comm)" = systemd
+          sudo apt-get update -qq
+          sudo apt-get install -y podman dbus-user-session uidmap slirp4netns netavark aardvark-dns libssl-dev libgmp-dev zlib1g-dev
+          sudo loginctl enable-linger "$(id -un)"
+          runtime="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
+          for unused in $(seq 1 40); do
+            systemctl --user show-environment >/dev/null 2>&1 && break
+            sleep 0.25
+          done
+          systemctl --user show-environment >/dev/null
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          test "$(podman info --format '{{.Host.CgroupsVersion}}')" = v2
+          printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >>"$GITHUB_ENV"
+          podman version >"$RUNNER_TEMP/quadlet-evidence/podman-version"
+
+      - name: Build the current IRC and authority relay images locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          podman build --file image-context/relay-perl/deploy/podman/Containerfile --tag localhost/overnet-handoff-relay:ci image-context
+          podman build --file image-context/irc-server/deploy/podman/Containerfile --tag localhost/overnet-handoff-irc:ci image-context
+          relay="$(podman image inspect --format '{{.Id}}' localhost/overnet-handoff-relay:ci)"
+          irc="$(podman image inspect --format '{{.Id}}' localhost/overnet-handoff-irc:ci)"
+          printf 'OVERNET_QUADLET_RELAY_IMAGE_ID=sha256:%s\nOVERNET_QUADLET_IRC_IMAGE_ID=sha256:%s\n' "${relay#sha256:}" "${irc#sha256:}" >>"$GITHUB_ENV"
+
+      - name: Install host-side synthetic test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh image-context/core-perl/maint/install-net-nostr.sh --local-lib "$HOME/perl5" --notest
+          cpanm --local-lib "$HOME/perl5" --notest --installdeps ./image-context/core-perl
+          cpanm --local-lib "$HOME/perl5" --notest IO::Socket::SSL Test2::Suite
+
+      - name: Verify worker update, exact acknowledgements, timeout and original TLS sockets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PERL5LIB="$PWD/image-context/core-perl/lib:$HOME/perl5/lib/perl5"
+          export OVERNET_TEST_IRC_NAMES_WORKER=1
+          export OVERNET_TEST_IRC_QUADLET="$PWD/irc-src/deploy/podman/worker-quadlet-test.sh"
+          export OVERNET_QUADLET_EVIDENCE_DIR="$RUNNER_TEMP/quadlet-evidence"
+          export OVERNET_QUADLET_WORKDIR="$RUNNER_TEMP/quadlet-fixtures"
+          timeout --kill-after=10 125 prove -v irc-src/t/local-names-worker.t 2>&1 | tee "$OVERNET_QUADLET_EVIDENCE_DIR/proof.tap"
+          grep -Fq 'ok ' "$OVERNET_QUADLET_EVIDENCE_DIR/proof.tap"
+          grep -Fq 'reference artifact preserves the complete built-in NAMES reply' "$OVERNET_QUADLET_EVIDENCE_DIR/proof.tap"
+          grep -Fq 'reference recovery preserves default IRC ordering on the original connection' "$OVERNET_QUADLET_EVIDENCE_DIR/proof.tap"
+          grep -Fq 'original IRC and authority relay container IDs and PIDs are unchanged' "$OVERNET_QUADLET_EVIDENCE_DIR/proof.tap"
+          grep -Fq 'paused stable container forces a real bounded no-receipt timeout' "$OVERNET_QUADLET_EVIDENCE_DIR/proof.tap"
+
+          grep -Fq 'expired selector is rejected without retracting it' "$OVERNET_QUADLET_EVIDENCE_DIR/proof.tap"
+          grep -Fq 'lookup returns the original decision without submitting a new request' "$OVERNET_QUADLET_EVIDENCE_DIR/proof.tap"
+
+      - name: Rescue bounded logs and clean disposable units
+        if: always()
+        shell: bash
+        run: |
+          set -u
+          export OVERNET_QUADLET_EVIDENCE_DIR="$RUNNER_TEMP/quadlet-evidence"
+          mkdir -p "$OVERNET_QUADLET_EVIDENCE_DIR"
+          shopt -s nullglob
+          for root in "$RUNNER_TEMP"/quadlet-fixtures/*; do
+            timeout 35 bash irc-src/deploy/podman/worker-quadlet-test.sh cleanup "$root" || true
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: private-quadlet-worker-proof-${{ github.run_id }}
+          path: ${{ runner.temp }}/quadlet-evidence
+          if-no-files-found: error
+          retention-days: 3
