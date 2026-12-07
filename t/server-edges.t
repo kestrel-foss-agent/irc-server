@@ -1639,4 +1639,29 @@ subtest 'snapshot trust pins must be explicit public keys' => sub {
   }
 };
 
+subtest 'optional NAMES projection accepts only a permutation of visible entries' => sub {
+  my $order = \&Overnet::Program::IRC::Server::_worker_order_names;
+  my $names = ['@alice', 'bob'];
+  my $fake  = bless {}, 'Local::NamesWorker';
+  no warnings qw(redefine once);
+  local *Local::NamesWorker::dispatch_read_only = sub {
+    my ($self, $request) = @_;
+    $self->{request} = $request;
+    return $self->{reply};
+  };
+
+  is $order->(undef, $names), $names, 'default service does not involve a worker';
+  for my $entries (['alice'], [('alice') x 129], ['alice', undef], ['alice', []], ['alice', "bob\n"]) {
+    is $order->($fake, $entries), $entries, 'out-of-scope list uses existing ordering';
+  }
+  ok !exists $fake->{request}, 'out-of-scope lists do not cross IPC';
+  for my $reply (undef, ['alice'], ['bob', 'bob'], ['@alice', 'mallory'], ['@alice', "bob\n"], ['@alice', []]) {
+    $fake->{reply} = $reply;
+    is $order->($fake, $names), $names, 'invalid or unavailable projection preserves existing ordering';
+  }
+  $fake->{reply} = ['bob', '@alice'];
+  is $order->($fake, $names), ['bob', '@alice'], 'valid permutation retains all role prefixes and entries';
+  is $fake->{request}, {kind => 'order-irc-names', names => $names}, 'worker sees visible entries only';
+};
+
 done_testing;

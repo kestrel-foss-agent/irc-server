@@ -46,6 +46,7 @@ WriteMakefile(
         t/manifest-skip-policy.t
         t/message-parser.t
         t/readme-auth.t
+        t/reference-names-worker.t
         t/server-state.t
         t/write-failures.t
       )

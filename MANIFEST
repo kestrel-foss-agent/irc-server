@@ -8,6 +8,8 @@ deploy/podman/Containerfile
 deploy/podman/README.md
 deploy/podman/integration-client.pl
 deploy/podman/integration-test.sh
+deploy/podman/names-worker.pl
+deploy/podman/worker-quadlet-hosted.md
 deploy/podman/install.sh
 deploy/podman/overnet-irc.container
 deploy/podman/overnet-irc.volume
@@ -84,6 +86,8 @@ t/server-commands.t
 t/server-edges.t
 t/server-emit.t
 t/server-run.t
+t/local-names-worker.t
+t/reference-names-worker.t
 t/server-state.t
 t/write-failures.t
 lib/Overnet/Program/IRC/Script/AuthInit.pm

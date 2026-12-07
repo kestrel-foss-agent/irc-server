@@ -10,6 +10,7 @@ use Encode      qw(encode);
 use English     qw(-no_match_vars);
 use IO::Handle;
 use IO::Select;
+use File::Spec ();
 use IO::Socket::INET;
 use IO::Socket::SSL ();
 use JSON            ();
@@ -494,6 +495,14 @@ sub _handle_runtime_init {
       server_name => $self->{config}{server_name},
     },
   );
+
+  # Classify an inherited selector before reporting ready to the operator.
+  # A missing optional worker does not change listener availability.
+  my $worker = eval { $self->_local_names_worker };
+  if ($worker) {
+    $worker->poll;
+    $self->{local_names_worker} = $worker;
+  }
   $self->_health(
     status  => 'ready',
     message => 'IRC server listening',
@@ -744,6 +753,35 @@ sub _open_adapter_session {
   return $self->{adapter_session_id};
 }
 
+# Experimental local worker. The shipped/default startup and operator flags
+# are unchanged. Only a fixed projection of already-authorized NAMES data
+# crosses the child pipes; the server remains the sole effect/transport owner.
+sub _local_names_worker {
+  my ($self)   = @_;
+  my $selector = $ENV{OVERNET_EXPERIMENT_IRC_WORKER_SELECTOR};
+  my $releases = $ENV{OVERNET_EXPERIMENT_IRC_WORKER_RELEASES};
+  return if !defined $selector || !defined $releases;
+  require Overnet::Program::LiveHandoff::LocalWorker;
+  my @libraries = grep {-d} map { File::Spec->rel2abs($_) } grep { !ref } @INC;
+  return Overnet::Program::LiveHandoff::LocalWorker->new(
+    selector    => $selector,
+    releases    => $releases,
+    libraries   => \@libraries,
+    status_file => $ENV{OVERNET_EXPERIMENT_IRC_WORKER_STATUS},
+  );
+}
+
+sub _worker_order_names {
+  my ($worker, $names) = @_;
+  return $names if !$worker || @{$names} < 2 || @{$names} > 128;
+  return $names if any { !defined $_ || ref $_ || !/\A[\x21-\x7e]{1,80}\z/mxs } @{$names};
+  my $ordered = $worker->dispatch_read_only({kind => 'order-irc-names', names => [@{$names}]});
+  return $names if ref $ordered ne 'ARRAY' || @{$ordered} != @{$names};
+  return $names if any { !defined $_ || ref $_ || !/\A[\x21-\x7e]{1,80}\z/mxs } @{$ordered};
+  return $names if join("\0", sort @{$ordered}) ne join("\0", sort @{$names});
+  return $ordered;
+}
+
 sub _run_server_loop {
   my ($self) = @_;
 
@@ -751,6 +789,10 @@ sub _run_server_loop {
     while (!$self->{shutdown_complete}) {
       my $drained = $self->_drain_pending_runtime_messages(max_messages => 8);
       last if $self->{shutdown_complete};
+
+      if ($self->{local_names_worker}) {
+        $self->{local_names_worker}->poll;
+      }
 
       my @handles = (\*STDIN);
       if (defined $self->{listener_socket}) {
@@ -793,6 +835,9 @@ sub _run_server_loop {
   };
   my $error = $EVAL_ERROR;
 
+  if (my $worker = delete $self->{local_names_worker}) {
+    $worker->stop;
+  }
   $self->_close_all_clients;
   $self->_close_listen_socket;
   croak $error if !$ok && !_is_shutdown_sentinel_error($error);
@@ -7121,7 +7166,7 @@ sub _send_names_list {
       server_name => $self->{config}{server_name},
       nick        => $client->{nick},
       channel     => $display_channel,
-      names       => \@nicks,
+      names       => _worker_order_names($self->{local_names_worker}, \@nicks),
     ),
   );
 }
