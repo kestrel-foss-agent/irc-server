@@ -8,7 +8,7 @@ trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/bin" "$fixture/fixture/stack"
 cp "$here/install.sh" "$fixture/fixture/"
 cp "$here"/stack/* "$fixture/fixture/stack/"
-export XDG_CONFIG_HOME="$fixture/config" TRACE="$fixture/trace"
+export XDG_CONFIG_HOME="$fixture/config with spaces" TRACE="$fixture/trace"
 export PATH="$fixture/bin:$PATH"
 unit_dir="$XDG_CONFIG_HOME/containers/systemd"
 
@@ -17,6 +17,7 @@ cat >"$fixture/bin/systemctl" <<'SH'
 echo "systemctl $*" >>"$TRACE"
 case "$*" in
   '--user show-environment') [[ "${TEST_BUS:-ok}" == ok ]];;
+  '--user restart overnet-authority-relay.service') [[ "${TEST_RELAY_RESTART:-ok}" == ok ]];;
   '--user show -p ActiveState --value overnet-authority-relay.service') echo "${TEST_RELAY_STATE:-active}";;
 esac
 SH
@@ -77,6 +78,11 @@ fail_install env TEST_RELAY_STATE=failed "$installer"
 grep -Fq 'journalctl --user -u overnet-authority-relay.service' "$fixture/output"
 if grep -Fq 'restart overnet-irc.service' "$TRACE"; then exit 1; fi
 
+: >"$TRACE"
+fail_install env TEST_RELAY_RESTART=bad "$installer"
+grep -Fq 'overnet-authority-relay.service did not start' "$fixture/output"
+if grep -Fq 'restart overnet-irc.service' "$TRACE"; then exit 1; fi
+
 mkdir -p "$unit_dir/overnet-irc.container.d"
 echo 'keep this override' >"$unit_dir/overnet-irc.container.d/90-test.conf"
 : >"$TRACE"
@@ -100,4 +106,7 @@ systemctl --user is-active --quiet overnet-irc.service
 podman port overnet-irc
 TRACE
 diff -u "$fixture/expected" "$TRACE"
+for file in "$here"/stack/*; do cmp "$file" "$unit_dir/${file##*/}"; done
+"$installer" >"$fixture/output"
+grep -Fxq 'keep this override' "$unit_dir/overnet-irc.container.d/90-test.conf"
 echo 'install-test: PASS'
