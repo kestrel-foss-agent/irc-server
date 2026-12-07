@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         perl: ['5.40', 'latest']
@@ -46,6 +46,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: overnet-project/overnet-perl
+          ref: 6ef936685d7bc1f7d6dedb1ff2c03ec16f233dcf
 
       - uses: actions/checkout@v4
         with:
@@ -60,6 +61,15 @@ jobs:
         with:
           path: ~/perl5
           key: perl-${{ steps.setup-perl.outputs.perl-version }}-${{ hashFiles('irc-server/Makefile.PL', 'irc-server/.github/workflows/test.yml') }}
+
+      # Prefer the distro CMake 3 without shadowing the Perl from setup-perl.
+      - name: Select runner build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libgmp-dev libssl-dev
+          mkdir -p "$RUNNER_TEMP/overnet-cmake"
+          ln -s /usr/bin/cmake "$RUNNER_TEMP/overnet-cmake/cmake"
+          echo "$RUNNER_TEMP/overnet-cmake" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: |
@@ -76,7 +86,7 @@ jobs:
           prove -r -l -v xt/author/
 
   devel-cover:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     name: Devel::Cover gate
     timeout-minutes: 90
     env:
@@ -89,6 +99,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: overnet-project/overnet-perl
+          ref: 6ef936685d7bc1f7d6dedb1ff2c03ec16f233dcf
 
       - uses: actions/checkout@v4
         with:
@@ -102,6 +113,15 @@ jobs:
         with:
           path: ~/perl5
           key: perl-devel-cover-5.40-${{ hashFiles('irc-server/Makefile.PL', 'irc-server/.github/workflows/test.yml') }}
+
+      # Prefer the distro CMake 3 without shadowing the Perl from setup-perl.
+      - name: Select runner build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libgmp-dev libssl-dev
+          mkdir -p "$RUNNER_TEMP/overnet-cmake"
+          ln -s /usr/bin/cmake "$RUNNER_TEMP/overnet-cmake/cmake"
+          echo "$RUNNER_TEMP/overnet-cmake" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: |
