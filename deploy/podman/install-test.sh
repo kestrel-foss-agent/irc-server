@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Fast installer regression checks. All service and container commands are fakes.
+set -euo pipefail
+[[ $EUID -ne 0 ]] || { echo 'Run the installer test unprivileged.' >&2; exit 1; }
+here="$(cd "$(dirname "$0")" && pwd)"
+fixture="$(mktemp -d)"
+trap 'rm -rf "$fixture"' EXIT
+mkdir -p "$fixture/bin" "$fixture/fixture/stack"
+cp "$here/install.sh" "$fixture/fixture/"
+cp "$here"/stack/* "$fixture/fixture/stack/"
+export XDG_CONFIG_HOME="$fixture/config with spaces" TRACE="$fixture/trace"
+export PATH="$fixture/bin:$PATH"
+unit_dir="$XDG_CONFIG_HOME/containers/systemd"
+
+cat >"$fixture/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"$TRACE"
+case "$*" in
+  '--user show-environment') [[ "${TEST_BUS:-ok}" == ok ]];;
+  '--user restart overnet-authority-relay.service') [[ "${TEST_RELAY_RESTART:-ok}" == ok ]];;
+  '--user show -p ActiveState --value overnet-authority-relay.service') echo "${TEST_RELAY_STATE:-active}";;
+esac
+SH
+cat >"$fixture/bin/podman" <<'SH'
+#!/usr/bin/env bash
+echo "podman $*" >>"$TRACE"
+case "$*" in
+  'image exists quay.io/overnet/relay:main') exit "${TEST_RELAY_IMAGE:-0}";;
+  'image exists localhost/overnet-irc:latest') exit "${TEST_IRC_IMAGE:-0}";;
+  'port overnet-irc') echo '6667/tcp -> 127.0.0.1:6667';;
+esac
+SH
+cat >"$fixture/fixture/quadlet-check.sh" <<'SH'
+#!/usr/bin/env bash
+echo 'quadlet-check' >>"$TRACE"
+[[ "${TEST_QUADLET:-ok}" == ok ]]
+SH
+chmod +x "$fixture/bin/"* "$fixture/fixture/quadlet-check.sh"
+installer="$fixture/fixture/install.sh"
+
+fail_install() {
+  if "$@" >"$fixture/output" 2>&1; then
+    echo 'install-test: unexpectedly succeeded' >&2
+    exit 1
+  fi
+}
+no_mutations() {
+  if [[ -e "$unit_dir" ]] || grep -Eq 'daemon-reload|restart' "$TRACE"; then
+    echo 'install-test: preflight changed the installation' >&2
+    exit 1
+  fi
+}
+
+: >"$TRACE"
+fail_install env TEST_BUS=bad "$installer"
+grep -Fq 'Cannot reach the systemd user manager' "$fixture/output"
+if grep -Fq podman "$TRACE"; then exit 1; fi
+no_mutations
+
+: >"$TRACE"
+fail_install env TEST_RELAY_IMAGE=1 TEST_IRC_IMAGE=1 "$installer"
+grep -Fq 'podman pull quay.io/overnet/relay:main' "$fixture/output"
+grep -Fq 'podman build -f irc-server/deploy/podman/Containerfile' "$fixture/output"
+no_mutations
+
+: >"$TRACE"
+fail_install env TEST_RELAY_IMAGE=125 "$installer"
+grep -Fq 'Could not check the local Podman store' "$fixture/output"
+no_mutations
+
+: >"$TRACE"
+fail_install env TEST_QUADLET=bad "$installer"
+grep -Fq 'No units were installed.' "$fixture/output"
+no_mutations
+
+: >"$TRACE"
+fail_install env TEST_RELAY_STATE=failed "$installer"
+grep -Fq 'journalctl --user -u overnet-authority-relay.service' "$fixture/output"
+if grep -Fq 'restart overnet-irc.service' "$TRACE"; then exit 1; fi
+
+: >"$TRACE"
+fail_install env TEST_RELAY_RESTART=bad "$installer"
+grep -Fq 'overnet-authority-relay.service did not start' "$fixture/output"
+if grep -Fq 'restart overnet-irc.service' "$TRACE"; then exit 1; fi
+
+mkdir -p "$unit_dir/overnet-irc.container.d"
+echo 'keep this override' >"$unit_dir/overnet-irc.container.d/90-test.conf"
+: >"$TRACE"
+"$installer" >"$fixture/output"
+grep -Fq '127.0.0.1:6667' "$fixture/output"
+grep -Fxq 'keep this override' "$unit_dir/overnet-irc.container.d/90-test.conf"
+cat >"$fixture/expected" <<'TRACE'
+systemctl --user show-environment
+podman image exists quay.io/overnet/relay:main
+podman image exists localhost/overnet-irc:latest
+quadlet-check
+systemctl --user daemon-reload
+systemctl --user restart overnet-authority-relay.service
+systemctl --user show -p ActiveState --value overnet-authority-relay.service
+podman healthcheck run overnet-authority-relay
+systemctl --user is-active --quiet overnet-authority-relay.service
+systemctl --user restart overnet-irc.service
+systemctl --user show -p ActiveState --value overnet-irc.service
+podman healthcheck run overnet-irc
+systemctl --user is-active --quiet overnet-irc.service
+podman port overnet-irc
+TRACE
+diff -u "$fixture/expected" "$TRACE"
+for file in "$here"/stack/*; do cmp "$file" "$unit_dir/${file##*/}"; done
+"$installer" >"$fixture/output"
+grep -Fxq 'keep this override' "$unit_dir/overnet-irc.container.d/90-test.conf"
+echo 'install-test: PASS'

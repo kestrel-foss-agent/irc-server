@@ -40,6 +40,12 @@ has socket_buffer => (
   writer  => '_set_socket_buffer',
   default => sub {q{}},
 );
+has input_buffer => (
+  is      => 'rw',
+  reader  => '_input_buffer',
+  writer  => '_set_input_buffer',
+  default => sub {q{}},
+);
 has done => (
   is      => 'rw',
   reader  => '_done',
@@ -147,8 +153,11 @@ sub _connect {
   my $output  = $self->{output};
   my $options = $self->{options};
 
-  binmode($socket, ':raw')
-    or croak "binmode failed for IRC socket: $OS_ERROR\n";
+  # IO::Socket::SSL manages its own socket I/O and rejects PerlIO layer changes.
+  if (!$options->{tls}) {
+    binmode($socket, ':raw')
+      or croak "binmode failed for IRC socket: $OS_ERROR\n";
+  }
   binmode($input, ':raw')
     or croak "binmode failed for input: $OS_ERROR\n";
   binmode($output, ':raw')
@@ -290,12 +299,34 @@ sub _read_socket {
 sub _read_input {
   my ($self) = @_;
 
-  my $input = readline($self->{input});
-  if (!defined $input) {
-    $self->_send_line('QUIT :stdin closed');
-    $self->{done} = 1;
+  # Use the same descriptor that select monitors; readline can prefetch
+  # complete commands into Perl's buffer or block waiting for a newline.
+  my $bytes = sysread($self->{input}, my $chunk, 4_096);
+  if (!defined $bytes) {
+    return 1 if $OS_ERROR{EINTR} || $OS_ERROR{EAGAIN};
+    croak "Failed to read input: $OS_ERROR\n";
+  }
+  if ($bytes == 0) {
+    if (length $self->{input_buffer}) {
+      $self->_handle_input_line($self->{input_buffer});
+      $self->{input_buffer} = q{};
+    }
+    if (!$self->{done}) {
+      $self->_send_line('QUIT :stdin closed');
+      $self->{done} = 1;
+    }
     return 1;
   }
+
+  $self->{input_buffer} .= $chunk;
+  while (!$self->{done} && $self->{input_buffer} =~ s/\A([^\n]*\n)//mxs) {
+    $self->_handle_input_line($1);
+  }
+  return 1;
+}
+
+sub _handle_input_line {
+  my ($self, $input) = @_;
 
   $input =~ s/\r?\n\z//mxs;
   if (!length($input)) {
@@ -317,8 +348,10 @@ sub _read_input {
 sub _handle_server_line {
   my ($self, $line) = @_;
 
-  if ($line =~ /\APING\ :(.*)\z/imxs) {
-    $self->_send_line('PONG :' . $1);
+  # A single keepalive token can be an IRC middle or trailing parameter.
+  if ($line =~ /\APING\ +(?::(.*)|([^ :][^ ]*))\z/imxs) {
+    my $token = defined $1 ? $1 : $2;
+    $self->_send_line('PONG :' . $token);
     return 1;
   }
 
@@ -396,8 +429,10 @@ sub _handle_target_command {
     return 1;
   }
 
-  if ($input =~ m{\A/topic\s+(\S+)\s+(.+)\z}mxs) {
-    $self->_send_line(sprintf('TOPIC %s :%s', $1, $2));
+  if ($input =~ m{\A/topic\s+(\S+)(?:\s+(.+))?\z}mxs) {
+    my ($channel, $topic) = ($1, $2);
+    my $line = defined $topic ? "TOPIC $channel :$topic" : "TOPIC $channel";
+    $self->_send_line($line);
     return 1;
   }
 
@@ -521,7 +556,7 @@ Commands:
   /target <target>          Set the current target for plain text
   /msg <target> <text>      Send a direct message or channel message
   /notice <target> <text>   Send a notice
-  /topic <channel> <text>   Set the topic on a joined channel
+  /topic <channel> [text]   Show or set the topic on a joined channel
   /names [channel]          Ask the server for the current names list
   /part [channel] [reason]  Leave a channel
   /nick <newnick>           Change your nick

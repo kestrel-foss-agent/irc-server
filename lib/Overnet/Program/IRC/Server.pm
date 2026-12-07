@@ -5737,7 +5737,7 @@ sub _list_channels {
   my @channels = sort keys %channels;
   if ( defined $target
     && length($target)
-    && $self->_is_channel_name($target)) {
+    && ($self->_is_channel_name($target) || index($target, q{,}) >= 0)) {
     return $self->_filter_list_channels_by_target(\@channels, $target);
   }
   return @channels;
@@ -5761,8 +5761,20 @@ sub _local_list_channels {
 
 sub _filter_list_channels_by_target {
   my ($self, $channels, $target) = @_;
-  my $target_key = $self->_channel_key($target);
-  return grep { defined $self->_channel_key($_) && $self->_channel_key($_) eq $target_key } @{$channels};
+  my %target_keys;
+  for my $name (split /,/mxs, $target) {
+    if (!$self->_is_channel_name($name)) {
+      next;
+    }
+    my $key = $self->_channel_key($name);
+    if (defined $key) {
+      $target_keys{$key} = 1;
+    }
+  }
+  return grep {
+    my $key = $self->_channel_key($_);
+    defined $key && $target_keys{$key};
+  } @{$channels};
 }
 
 sub _list_entry_for_channel {
