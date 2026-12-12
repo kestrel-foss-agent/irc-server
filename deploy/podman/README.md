@@ -77,9 +77,14 @@ from a root SSH session, use `machinectl shell DEPLOY_USER@.host` rather than
 `su -` to get a clean user session.
 
 The installer waits for the relay's live listener before restarting IRC, then
-waits for IRC and prints its published port. It checks the running containers
-instead of trusting a health file left on disk from a previous run. On failure
-it prints the relevant journal command. Readiness here means the listeners
+waits for IRC and prints its published port. Each service has a 60-second
+budget for both the systemd restart and readiness checks. The installer uses
+the running container ID matched by its service label, so a local
+`ContainerName=` override
+doesn't change which container it checks. It checks the live listener rather
+than trusting a health file from a previous run. On failure it prints the
+relevant journal command. If a restart times out, systemd may still be
+processing the job; check the service status before retrying. Readiness here means the listeners
 are up; it does not test a user's authenticated IRC session.
 The packaged units start with the user manager; enable lingering if they must
 start at boot and survive logout. Re-running the installer refreshes these unit

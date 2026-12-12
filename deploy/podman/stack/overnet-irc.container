@@ -5,6 +5,7 @@ After=overnet-authority-relay.service
 
 [Container]
 ContainerName=overnet-irc
+Label=org.overnet.systemd-unit=overnet-irc.service
 Image=localhost/overnet-irc:latest
 Pull=never
 Network=overnet.network

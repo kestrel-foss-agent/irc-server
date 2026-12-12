@@ -53,6 +53,14 @@ subtest 'packaged services agree on their authority and network' => sub {
   unlike $relay, qr{^PublishPort=}smx,                            'relay needs no host port';
 };
 
+subtest 'distribution includes both installer test scripts' => sub {
+  my $manifest = slurp(File::Spec->catfile($FindBin::Bin, File::Spec->updir, 'MANIFEST'));
+  for my $test ('install-test.sh', 'install-integration-test.sh') {
+    like $manifest, qr{^deploy/podman/\Q$test\E(?:[^\S\n][^\n]*)?$}mx, "$test is listed in MANIFEST";
+    ok -f File::Spec->catfile($deploy_dir, $test), "$test is present";
+  }
+};
+
 subtest 'installer executes the deployment without operator edits' => sub {
   if ($EFFECTIVE_USER_ID == 0) {
     plan skip_all => 'rootless installer requires a non-root user';

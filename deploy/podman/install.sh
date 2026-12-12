@@ -56,24 +56,56 @@ service_error() {
   exit 1
 }
 
+# Cap each blocking operation at the earlier of its own limit and the
+# service deadline. Return timeout's status even when the budget is exhausted.
+within_deadline() {
+  local deadline="$1" limit="$2" remaining
+  shift 2
+  remaining=$(( deadline - SECONDS ))
+  (( remaining > 0 )) || return 124
+  if (( limit < remaining )); then remaining=$limit; fi
+  timeout --kill-after=1s "${remaining}s" "$@"
+}
+
+container_for_unit() {
+  local deadline="$1" unit="$2"
+  within_deadline "$deadline" 5 podman ps --no-trunc \
+    --filter "label=org.overnet.systemd-unit=$unit" --format '{{.ID}}'
+}
+
 restart_and_wait() {
-  local name="$1" unit="$1.service" deadline
-  systemctl --user restart "$unit" || service_error "$unit" 'did not start'
+  local unit="$1.service" deadline state cid status
   deadline=$(( SECONDS + 60 ))
+  if within_deadline "$deadline" 60 systemctl --user restart "$unit"; then
+    :
+  else
+    status=$?
+    case "$status" in
+      124|137) service_error "$unit" 'restart did not finish within 60 seconds (systemd may still be processing the job)';;
+      *) service_error "$unit" 'did not start';;
+    esac
+  fi
   # Probe the live listener inside the container. A ready file in the
   # persistent volume could have been written by a previous run.
   while (( SECONDS < deadline )); do
-    if [[ "$(systemctl --user show -p ActiveState --value "$unit")" == failed ]]; then
+    state="$(within_deadline "$deadline" 5 systemctl --user show -p ActiveState --value "$unit")" || state=
+    if [[ "$state" == failed ]]; then
       service_error "$unit" 'failed before becoming ready'
     fi
-    if timeout 5s podman healthcheck run "$name" >/dev/null 2>&1 \
-      && systemctl --user is-active --quiet "$unit"; then
+    # A full ID also rejects an empty or ambiguous (multiline) result.
+    if cid="$(container_for_unit "$deadline" "$unit")" \
+      && [[ "$cid" =~ ^[0-9a-f]{64}$ ]] \
+      && within_deadline "$deadline" 5 podman healthcheck run "$cid" >/dev/null 2>&1 \
+      && within_deadline "$deadline" 5 systemctl --user is-active --quiet "$unit" \
+      && [[ "$(container_for_unit "$deadline" "$unit")" == "$cid" ]] \
+      && (( SECONDS < deadline )); then
+      ready_container="$cid"
       printf '%s is ready.\n' "$unit"
       return
     fi
-    sleep 1
+    if (( SECONDS < deadline )); then sleep 1; fi
   done
-  service_error "$unit" 'did not become ready within 60 seconds'
+  service_error "$unit" 'did not become ready within 60 seconds (including restart)'
 }
 
 install -d "$unit_dir"
@@ -82,4 +114,5 @@ systemctl --user daemon-reload
 restart_and_wait "$relay"
 restart_and_wait "$irc"
 echo 'IRC published port (default 127.0.0.1:6667):'
-podman port "$irc"
+timeout --kill-after=1s 5s podman port "$ready_container" \
+  || service_error "$irc.service" 'could not report the published port for the ready container'

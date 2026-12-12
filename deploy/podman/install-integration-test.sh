@@ -11,11 +11,12 @@ unset XDG_CONFIG_HOME
 units="$HOME/.config/containers/systemd"
 relay=overnet-authority-relay
 irc=overnet-irc
+renamed_irc=overnet-irc-install-test
 relay_image=quay.io/overnet/relay:main
 irc_image=localhost/overnet-irc:latest
 
 test ! -e "$units"
-for name in "$irc" "$relay"; do
+for name in "$irc" "$renamed_irc" "$relay"; do
   if podman container exists "$name"; then echo "Existing container: $name" >&2; exit 1; fi
 done
 for image in "$irc_image" "$relay_image"; do
@@ -68,10 +69,15 @@ key=/var/lib/overnet/irc/signing-key.pem
 key_before="$(file_digest "$irc" "$key")"
 store_before="$(file_digest "$relay" "$store")"
 mkdir -p "$units/$irc.container.d"
-printf '[Service]\nEnvironment=OVERNET_INSTALL_TEST=retained\n' >"$units/$irc.container.d/90-install-test.conf"
+printf '[Container]\nContainerName=%s\n[Service]\nEnvironment=OVERNET_INSTALL_TEST=retained\n' \
+  "$renamed_irc" >"$units/$irc.container.d/90-install-test.conf"
 
-"$here/install.sh"
-test "$(file_digest "$irc" "$key")" = "$key_before"
+"$here/install.sh" >"$output" 2>&1
+grep -Fq '6667/tcp -> 127.0.0.1:6667' "$output"
+test "$(podman port "$renamed_irc" 6667/tcp)" = '127.0.0.1:6667'
+if podman container exists "$irc"; then exit 1; fi
+test "$(file_digest "$renamed_irc" "$key")" = "$key_before"
 test "$(file_digest "$relay" "$store")" = "$store_before"
+grep -Fxq "ContainerName=$renamed_irc" "$units/$irc.container.d/90-install-test.conf"
 grep -Fxq 'Environment=OVERNET_INSTALL_TEST=retained' "$units/$irc.container.d/90-install-test.conf"
-echo 'install-integration: PASS (loopback, relay, persisted state, retained drop-in)'
+echo 'install-integration: PASS (loopback, relay, persisted state, renamed IRC container)'
