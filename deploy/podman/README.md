@@ -68,10 +68,24 @@ Run as the same unprivileged user that prepared the images:
 
 The installer copies the packaged configuration to
 `~/.config/containers/systemd/` (or `$XDG_CONFIG_HOME/containers/systemd/`),
-reloads systemd, then restarts the authority relay followed by IRC. It uses the
-images already present on the server. Startup errors are reported by systemd
-and Podman. The installer does not wait for application readiness; the
-configured container health checks monitor the listeners after startup.
+reloads systemd, then restarts the authority relay followed by IRC. Before
+copying any units it checks that the user manager is reachable, both packaged
+images are present in this user's store, and Quadlet can generate the units.
+It does not build or pull images. If an image is missing, follow the printed
+build or pull command as the same user. If you enter the deployment account
+from a root SSH session, use `machinectl shell DEPLOY_USER@.host` rather than
+`su -` to get a clean user session.
+
+The installer waits for the relay's live listener before restarting IRC, then
+waits for IRC and prints its published port. Each service has a 60-second
+budget for both the systemd restart and readiness checks. The installer uses
+the running container ID matched by its service label, so a local
+`ContainerName=` override
+doesn't change which container it checks. It checks the live listener rather
+than trusting a health file from a previous run. On failure it prints the
+relevant journal command. If a restart times out, systemd may still be
+processing the job; check the service status before retrying. Readiness here means the listeners
+are up; it does not test a user's authenticated IRC session.
 The packaged units start with the user manager; enable lingering if they must
 start at boot and survive logout. Re-running the installer refreshes these unit
 files and restarts both services while retaining the existing state volumes.

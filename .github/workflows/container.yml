@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: overnet-project/overnet-perl
+          ref: 6ef936685d7bc1f7d6dedb1ff2c03ec16f233dcf
 
       - uses: actions/checkout@v4
         with:
@@ -46,6 +47,9 @@ jobs:
 
       - name: Podman version
         run: podman version
+
+      - name: Test installer preflight and ordering
+        run: irc-server/deploy/podman/install-test.sh
 
       - name: Build the IRC server image
         run: |

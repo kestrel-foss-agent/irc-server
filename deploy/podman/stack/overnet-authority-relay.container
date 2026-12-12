@@ -3,6 +3,7 @@ Description=Overnet IRC authority relay
 
 [Container]
 ContainerName=overnet-authority-relay
+Label=org.overnet.systemd-unit=overnet-authority-relay.service
 Image=quay.io/overnet/relay:main
 Pull=never
 Network=overnet.network

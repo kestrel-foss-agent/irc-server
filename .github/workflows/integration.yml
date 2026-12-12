@@ -30,10 +30,29 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: overnet-project/overnet-perl
+          ref: 6ef936685d7bc1f7d6dedb1ff2c03ec16f233dcf
 
       - uses: actions/checkout@v4
         with:
           path: irc-server
+
+      - name: Prepare the rootless systemd session
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y podman dbus-user-session uidmap slirp4netns netavark aardvark-dns
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          for attempt in {1..40}; do
+            systemctl --user show-environment >/dev/null 2>&1 && break
+            sleep 0.25
+          done
+          systemctl --user show-environment >/dev/null
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          test "$(podman info --format '{{.Host.CgroupsVersion}}')" = v2
+          printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' \
+            "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >>"$GITHUB_ENV"
 
       - name: Podman version
         run: podman version
@@ -56,3 +75,6 @@ jobs:
 
       - name: Frontend <-> authority relay round-trip
         run: irc-server/deploy/podman/integration-test.sh overnet-irc:ci overnet-relay:ci
+
+      - name: Verify the rootless installer and reinstall
+        run: irc-server/deploy/podman/install-integration-test.sh overnet-irc:ci overnet-relay:ci
