@@ -107,6 +107,26 @@ subtest 'a plaintext demo run serves until interrupted' => sub {
     'a default signing key was created';
 };
 
+subtest 'printed demo clients get the reachable listen host' => sub {
+  my ($stdout) = capture {
+    Overnet::Program::IRC::Script::LocalServer::_print_client_instructions(
+      {listen_host => '127.0.0.2', listen_port => 16_667}, 'overnet-irc-server', undef,
+    );
+  };
+  like $stdout, qr/chat-client\ --nick\ alice\ --host\ '127[.]0[.]0[.]2'\ --port\ 16667/mxs,
+    'Alice connects to the concrete listen host';
+  like $stdout, qr/chat-client\ --nick\ bob\ --host\ '127[.]0[.]0[.]2'\ --port\ 16667/mxs,
+    'Bob connects to the same host';
+
+  my ($wildcard) = capture {
+    Overnet::Program::IRC::Script::LocalServer::_print_client_instructions(
+      {listen_host => '0.0.0.0', listen_port => 16_667}, 'overnet-irc-server', undef,
+    );
+  };
+  like $wildcard, qr/--host\ '127[.]0[.]0[.]1'\ --port\ 16667/mxs,
+    'the wildcard bind is printed as a loopback destination';
+};
+
 subtest 'a TLS demo run prints TLS and HexChat instructions' => sub {
   local $ENV{XDG_STATE_HOME} = $tempdir;
   my $host      = _mock_host();
