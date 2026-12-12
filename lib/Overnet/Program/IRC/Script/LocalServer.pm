@@ -275,12 +275,13 @@ sub _print_client_instructions {
   my ($ready_details, $client_script, $tls_config) = @_;
 
   my $perl       = executable_name();
+  my $host       = shell_quote(hexchat_connect_host($ready_details->{listen_host}));
   my $tls_suffix = defined $tls_config ? ' --tls --tls-no-verify' : q{};
   checked_print_stdout(
     "\n",
     "Open two more terminals and run:\n",
-    "  $perl $client_script chat-client --nick alice --port $ready_details->{listen_port}$tls_suffix\n",
-    "  $perl $client_script chat-client --nick bob --port $ready_details->{listen_port}$tls_suffix\n",
+    "  $perl $client_script chat-client --nick alice --host $host --port $ready_details->{listen_port}$tls_suffix\n",
+    "  $perl $client_script chat-client --nick bob --host $host --port $ready_details->{listen_port}$tls_suffix\n",
     "\n",
     "The client auto-joins #overnet. Plain text sends to the current target.\n",
   );
