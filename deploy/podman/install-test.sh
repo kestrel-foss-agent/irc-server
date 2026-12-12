@@ -9,7 +9,12 @@ mkdir -p "$fixture/bin" "$fixture/fixture/stack"
 cp "$here/install.sh" "$fixture/fixture/"
 cp "$here"/stack/* "$fixture/fixture/stack/"
 export XDG_CONFIG_HOME="$fixture/config with spaces" TRACE="$fixture/trace"
+export XDG_RUNTIME_DIR="$fixture/user runtime"
+mkdir -p "$XDG_RUNTIME_DIR"
 export PATH="$fixture/bin:$PATH"
+export RELAY_CID IRC_CID
+printf -v RELAY_CID "%064d" 1
+printf -v IRC_CID "%064d" 2
 unit_dir="$XDG_CONFIG_HOME/containers/systemd"
 
 cat >"$fixture/bin/systemctl" <<'SH'
@@ -17,7 +22,14 @@ cat >"$fixture/bin/systemctl" <<'SH'
 echo "systemctl $*" >>"$TRACE"
 case "$*" in
   '--user show-environment') [[ "${TEST_BUS:-ok}" == ok ]];;
-  '--user restart overnet-authority-relay.service') [[ "${TEST_RELAY_RESTART:-ok}" == ok ]];;
+  '--user restart overnet-authority-relay.service')
+    case "${TEST_RELAY_RESTART:-ok}" in
+      bad) exit 1;;
+      stalled) exec sleep 30;;
+    esac
+    printf '%s' "$RELAY_CID" >"$XDG_RUNTIME_DIR/overnet-authority-relay.cid";;
+  '--user restart overnet-irc.service')
+    printf '%s' "$IRC_CID" >"$XDG_RUNTIME_DIR/overnet-irc.cid";;
   '--user show -p ActiveState --value overnet-authority-relay.service') echo "${TEST_RELAY_STATE:-active}";;
 esac
 SH
@@ -27,8 +39,22 @@ echo "podman $*" >>"$TRACE"
 case "$*" in
   'image exists quay.io/overnet/relay:main') exit "${TEST_RELAY_IMAGE:-0}";;
   'image exists localhost/overnet-irc:latest') exit "${TEST_IRC_IMAGE:-0}";;
-  'port overnet-irc') echo '6667/tcp -> 127.0.0.1:6667';;
+  "healthcheck run $RELAY_CID"|"healthcheck run $IRC_CID") exit 0;;
+  "port $IRC_CID") echo '6667/tcp -> 127.0.0.1:6667';;
+  *) exit 1;;
 esac
+SH
+cat >"$fixture/bin/timeout" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+# Use the real timeout on a genuinely stalled restart, with a shortened
+# timeout for speed. Validate the budget the installer actually requested.
+if [[ "${TEST_RELAY_RESTART:-ok}" == stalled && "${*:3}" == 'systemctl --user restart overnet-authority-relay.service' ]]; then
+  [[ "$1" == --kill-after=1s && "$2" =~ ^([1-9]|[1-5][0-9]|60)s$ ]]
+  shift 2
+  exec /usr/bin/timeout --kill-after=1s 0.1s "$@"
+fi
+exec /usr/bin/timeout "$@"
 SH
 cat >"$fixture/fixture/quadlet-check.sh" <<'SH'
 #!/usr/bin/env bash
@@ -83,13 +109,18 @@ fail_install env TEST_RELAY_RESTART=bad "$installer"
 grep -Fq 'overnet-authority-relay.service did not start' "$fixture/output"
 if grep -Fq 'restart overnet-irc.service' "$TRACE"; then exit 1; fi
 
+: >"$TRACE"
+fail_install env TEST_RELAY_RESTART=stalled "$installer"
+grep -Fq 'overnet-authority-relay.service restart did not finish within 60 seconds' "$fixture/output"
+if grep -Eq 'restart overnet-irc.service|healthcheck run' "$TRACE"; then exit 1; fi
+
 mkdir -p "$unit_dir/overnet-irc.container.d"
 echo 'keep this override' >"$unit_dir/overnet-irc.container.d/90-test.conf"
 : >"$TRACE"
 "$installer" >"$fixture/output"
 grep -Fq '127.0.0.1:6667' "$fixture/output"
 grep -Fxq 'keep this override' "$unit_dir/overnet-irc.container.d/90-test.conf"
-cat >"$fixture/expected" <<'TRACE'
+cat >"$fixture/expected" <<TRACE
 systemctl --user show-environment
 podman image exists quay.io/overnet/relay:main
 podman image exists localhost/overnet-irc:latest
@@ -97,13 +128,13 @@ quadlet-check
 systemctl --user daemon-reload
 systemctl --user restart overnet-authority-relay.service
 systemctl --user show -p ActiveState --value overnet-authority-relay.service
-podman healthcheck run overnet-authority-relay
+podman healthcheck run $RELAY_CID
 systemctl --user is-active --quiet overnet-authority-relay.service
 systemctl --user restart overnet-irc.service
 systemctl --user show -p ActiveState --value overnet-irc.service
-podman healthcheck run overnet-irc
+podman healthcheck run $IRC_CID
 systemctl --user is-active --quiet overnet-irc.service
-podman port overnet-irc
+podman port $IRC_CID
 TRACE
 diff -u "$fixture/expected" "$TRACE"
 for file in "$here"/stack/*; do cmp "$file" "$unit_dir/${file##*/}"; done

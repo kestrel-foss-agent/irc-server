@@ -8,6 +8,8 @@ deploy/podman/Containerfile
 deploy/podman/README.md
 deploy/podman/integration-client.pl
 deploy/podman/integration-test.sh
+deploy/podman/install-integration-test.sh
+deploy/podman/install-test.sh
 deploy/podman/install.sh
 deploy/podman/overnet-irc.container
 deploy/podman/overnet-irc.volume
