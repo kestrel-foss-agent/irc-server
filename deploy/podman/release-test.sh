@@ -20,7 +20,10 @@ tar -C "$work/unpacked" -xzf "$work/genuine/$asset"
 grep -Fxq "Image=quay.io/overnet/irc@$irc_digest" "$work/unpacked/stack/overnet-irc.container"
 grep -Fxq "Image=quay.io/overnet/relay@$relay_digest" "$work/unpacked/stack/overnet-authority-relay.container"
 grep -Fxq 'PublishPort=127.0.0.1:6667:6667' "$work/unpacked/stack/overnet-irc.container"
-! grep -q '^PublishPort=' "$work/unpacked/stack/overnet-authority-relay.container"
+if grep -q '^PublishPort=' "$work/unpacked/stack/overnet-authority-relay.container"; then
+  echo 'release unexpectedly publishes the relay port' >&2
+  exit 1
+fi
 if bash "$here/package-release.sh" "$tag" "$irc_sha" "$relay_sha" latest "$relay_digest" "$work/bad"; then
   echo 'package accepted a mutable tag' >&2
   exit 1
@@ -73,7 +76,10 @@ if [[ $EUID -ne 0 && "$(uname -s):$(uname -m)" == Linux:x86_64 ]]; then
   export FAIL_IMAGE="quay.io/overnet/irc@$irc_digest"
   if run_command > "$work/failure" 2>&1; then exit 1; fi
   grep -Fq 'No service files changed.' "$work/failure"
-  ! grep -Fxq installer "$OPERATIONS"
+  if grep -Fxq installer "$OPERATIONS"; then
+    echo 'installer ran despite a failed image pull' >&2
+    exit 1
+  fi
   unset FAIL_IMAGE
 
   : > "$OPERATIONS"
