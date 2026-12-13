@@ -11,6 +11,9 @@ deploy/podman/integration-test.sh
 deploy/podman/install-integration-test.sh
 deploy/podman/install-test.sh
 deploy/podman/install.sh
+deploy/podman/install-from-release.sh
+deploy/podman/package-release.sh
+deploy/podman/release-test.sh
 deploy/podman/overnet-irc.container
 deploy/podman/overnet-irc.volume
 deploy/podman/quadlet-check.sh

@@ -1,0 +1,136 @@
+name: stage IRC release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag (for example v0.1.0)'
+        required: true
+        type: string
+      relay_digest:
+        description: 'Published relay manifest digest (sha256:...)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage-irc-release
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    # Apply the irc-quay-publish environment's protections in addition to
+    # rejecting a dispatch from a branch or fork.
+    if: github.repository == 'overnet-project/irc-server' && github.ref == 'refs/heads/main'
+    environment: irc-quay-publish
+    timeout-minutes: 40
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/overnet-perl
+          ref: 6ef936685d7bc1f7d6dedb1ff2c03ec16f233dcf
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: irc-server
+          persist-credentials: false
+
+      - name: Validate release inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          RELAY_DIGEST: ${{ inputs.relay_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]
+          [[ "$RELAY_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test -n "$(git -C irc-server rev-parse HEAD)"
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y podman uidmap slirp4netns netavark aardvark-dns
+
+      - name: Verify the published relay image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELAY_DIGEST: ${{ inputs.relay_digest }}
+        run: |
+          set -euo pipefail
+          relay="quay.io/overnet/relay@$RELAY_DIGEST"
+          gh attestation verify "oci://$relay" \
+            --repo overnet-project/overnet-perl \
+            --signer-workflow overnet-project/overnet-perl/.github/workflows/relay-container.yml \
+            --source-ref refs/heads/main --bundle-from-oci \
+            --predicate-type https://spdx.dev/Document/v2.3
+          podman pull "$relay"
+          revision="$(podman image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$relay")"
+          test "$revision" = "$(git rev-parse HEAD)"
+
+      - name: Build and test the IRC image
+        env:
+          VERSION: ${{ inputs.version }}
+          RELAY_DIGEST: ${{ inputs.relay_digest }}
+        run: |
+          set -euo pipefail
+          irc-server/deploy/podman/release-test.sh
+          podman build --file irc-server/deploy/podman/Containerfile \
+            --label "org.opencontainers.image.source=https://github.com/overnet-project/irc-server" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --tag localhost/overnet-irc:release .
+          irc-server/deploy/podman/smoke-test.sh localhost/overnet-irc:release
+          irc-server/deploy/podman/integration-test.sh localhost/overnet-irc:release \
+            "quay.io/overnet/relay@$RELAY_DIGEST"
+
+      - name: Push the tested IRC candidate
+        env:
+          VERSION: ${{ inputs.version }}
+          QUAY_USERNAME: ${{ vars.QUAY_USERNAME }}
+          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$QUAY_USERNAME"
+          test -n "$QUAY_TOKEN"
+          authdir="$(mktemp -d)"
+          trap 'rm -rf -- "$authdir"' EXIT
+          authfile="$authdir/auth.json"
+          printf '%s' "$QUAY_TOKEN" | podman login quay.io --authfile "$authfile" \
+            --username "$QUAY_USERNAME" --password-stdin
+          # Retrying must not replace a named, operator-facing tag. The
+          # released bundle pins the registry digest independently of the tag.
+          podman push --authfile "$authfile" --digestfile "$RUNNER_TEMP/irc-digest" \
+            localhost/overnet-irc:release \
+            "quay.io/overnet/irc:stage-$VERSION-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+      - name: Test and package the exact published image pair
+        env:
+          VERSION: ${{ inputs.version }}
+          RELAY_DIGEST: ${{ inputs.relay_digest }}
+        run: |
+          set -euo pipefail
+          irc_digest="$(cat "$RUNNER_TEMP/irc-digest")"
+          [[ "$irc_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          irc="quay.io/overnet/irc@$irc_digest"
+          relay="quay.io/overnet/relay@$RELAY_DIGEST"
+          # An empty auth file makes the registry visibility check independent
+          # of credentials used by the preceding step.
+          authfile="$(mktemp)"
+          trap 'rm -f -- "$authfile"' EXIT
+          printf '{"auths":{}}\n' > "$authfile"
+          podman pull --authfile "$authfile" "$irc"
+          podman pull --authfile "$authfile" "$relay"
+          irc-server/deploy/podman/integration-test.sh "$irc" "$relay"
+          irc-server/deploy/podman/package-release.sh "$VERSION" "$GITHUB_SHA" \
+            "$(git rev-parse HEAD)" "$irc_digest" "$RELAY_DIGEST" "$RUNNER_TEMP/irc-release"
+          cat "$RUNNER_TEMP/irc-release/release.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the staged release bundle and operator command
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: irc-release-candidate
+          path: ${{ runner.temp }}/irc-release/
+          if-no-files-found: error

@@ -196,3 +196,17 @@ podman pull quay.io/overnet/relay:main
 For an IRC frontend without a hosted-channel relay, install only the original
 `overnet-irc.container` and `overnet-irc.volume` files beside this README. The
 default `install.sh` installs the complete hosted deployment instead.
+
+## Release bundle development
+
+The packaged release is separate from the source install above. It pairs an IRC
+image and an authority relay image by their full Quay digests and records both
+source commits. Run `bash deploy/podman/release-test.sh` to exercise the release
+command without a registry or systemd services.
+
+The generated install command uses the SHA-256 printed in the official IRC
+GitHub release notes as its expected bundle hash. Copy the complete command only
+from the named release in the Overnet IRC repository. A checksum from the same
+untrusted mirror as the bundle is not proof of origin. The command verifies the
+archive before extraction, pulls the exact images, and invokes the existing
+rootless installer. No new release or image is published by the PR checks.

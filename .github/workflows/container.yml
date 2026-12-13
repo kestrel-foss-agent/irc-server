@@ -51,6 +51,9 @@ jobs:
       - name: Test installer preflight and ordering
         run: irc-server/deploy/podman/install-test.sh
 
+      - name: Test the verified release bundle
+        run: irc-server/deploy/podman/release-test.sh
+
       - name: Build the IRC server image
         run: |
           podman build \
