@@ -1,0 +1,12 @@
+name: Isolated shared Perl style proof
+
+on:
+  push:
+    branches: [ci/perl-author-style-fork-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: kestrel-foss-agent/overnet-perl/.github/workflows/perl-author-style.yml@ci/shared-markdown-lint
