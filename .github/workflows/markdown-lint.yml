@@ -1,0 +1,9 @@
+name: Verify shared Markdown workflow
+on:
+  push:
+    branches: [experiment/markdown-policy-pass, experiment/markdown-policy-fail]
+permissions:
+  contents: read
+jobs:
+  lint:
+    uses: kestrel-foss-agent/spec/.github/workflows/markdown-lint.yml@ci/shared-markdown-lint
