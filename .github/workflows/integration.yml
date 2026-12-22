@@ -2,21 +2,7 @@ name: integration
 
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/workflows/integration.yml'
-      - 'deploy/podman/**'
-      - 'bin/**'
-      - 'lib/**'
-      - 'Makefile.PL'
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/integration.yml'
-      - 'deploy/podman/**'
-      - 'bin/**'
-      - 'lib/**'
-      - 'Makefile.PL'
+    branches: ['verify/irc18-perl40-installed-pair']
 
 permissions:
   contents: read
@@ -29,12 +15,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: overnet-project/overnet-perl
-          ref: 6ef936685d7bc1f7d6dedb1ff2c03ec16f233dcf
+          repository: kestrel-foss-agent/overnet-perl
+          ref: 75c4c519b5a53e45f89f5fdedd6cce176ad6ef03
 
       - uses: actions/checkout@v4
         with:
+          repository: kestrel-foss-agent/irc-server
+          ref: 287a8ee91f471f7fcc246fe21d078196f5cdc244
           path: irc-server
+
+      - name: Verify the exact two PR revisions
+        run: |
+          git rev-parse HEAD
+          git -C irc-server rev-parse HEAD
+          test "$(git rev-parse HEAD)" = 75c4c519b5a53e45f89f5fdedd6cce176ad6ef03
+          test "$(git -C irc-server rev-parse HEAD)" = 287a8ee91f471f7fcc246fe21d078196f5cdc244
 
       - name: Prepare the rootless systemd session
         run: |
@@ -72,6 +67,9 @@ jobs:
             --file irc-server/deploy/podman/Containerfile \
             --tag overnet-irc:ci \
             "$GITHUB_WORKSPACE"
+
+      - name: Smoke-test installed modules with build trees masked
+        run: irc-server/deploy/podman/smoke-test.sh overnet-irc:ci
 
       - name: Frontend <-> authority relay round-trip
         run: irc-server/deploy/podman/integration-test.sh overnet-irc:ci overnet-relay:ci
