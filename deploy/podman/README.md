@@ -33,9 +33,8 @@ child process and reports readiness through a health file.
   login-independent service, enable lingering: `loginctl enable-linger`.
 - A workspace containing sibling `core-perl/`, `relay-perl/`,
   `adapter-irc-perl/`, and `irc-server/` checkouts. Overnet core, the relay
-  library, and the IRC adapter are used from their source trees (they are not on
-  CPAN under the names the programs require), so all four must be present in the
-  build context.
+  library, and IRC adapter are installed from these sources when building the
+  image. The running service uses the installed modules.
 
 For example, as your deployment user:
 

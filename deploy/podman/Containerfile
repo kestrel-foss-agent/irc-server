@@ -15,14 +15,6 @@
 #
 FROM docker.io/library/perl:5.40-slim
 
-# Overnet core and Overnet::Relay are consumed from their source trees, so they
-# must be visible on @INC before cpanm resolves the IRC server's prerequisites,
-# and again at run time -- the service supervisor spawns a child perl process
-# that inherits this path. The IRC adapter is loaded at run time from its
-# sibling checkout via a path the program derives from bin/.
-ENV OVERNET_ROOT=/opt/overnet
-ENV PERL5LIB=/opt/overnet/core-perl/lib:/opt/overnet/relay-perl/lib
-
 # Toolchain for XS prerequisites (CryptX, IO::Socket::SSL, Math::GMPz, ...).
 RUN apt-get update \
   && apt-get install --yes --no-install-recommends \
@@ -48,10 +40,10 @@ COPY adapter-irc-perl /opt/overnet/adapter-irc-perl
 COPY irc-server       /opt/overnet/irc-server
 
 RUN sh /opt/overnet/core-perl/maint/install-net-nostr.sh --notest \
-  && cpanm --notest --installdeps /opt/overnet/core-perl \
-  && cpanm --notest --installdeps /opt/overnet/relay-perl \
-  && cpanm --notest --installdeps /opt/overnet/adapter-irc-perl \
-  && cpanm --notest --installdeps /opt/overnet/irc-server \
+  && cpanm --notest /opt/overnet/core-perl \
+  && cpanm --notest /opt/overnet/relay-perl \
+  && cpanm --notest /opt/overnet/adapter-irc-perl \
+  && cpanm --notest /opt/overnet/irc-server \
   && rm -rf /root/.cpanm
 
 # Run as an unprivileged in-container account, matching the rootless model, and
@@ -71,7 +63,7 @@ EXPOSE 6667
 # The image runs the IRC service supervisor. Runtime arguments are supplied by
 # the Quadlet unit's Exec= line (or `podman run` arguments); the defaults below
 # make a bare `podman run overnet-irc` usable as a standalone IRC frontend.
-ENTRYPOINT ["perl", "/opt/overnet/irc-server/bin/overnet-irc-server", "service"]
+ENTRYPOINT ["overnet-irc-server", "service"]
 CMD ["--adapter-id", "irc.public", \
      "--network", "overnet", \
      "--listen-host", "0.0.0.0", \

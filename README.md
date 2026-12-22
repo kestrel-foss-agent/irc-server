@@ -6,10 +6,11 @@ GitHub: <https://github.com/overnet-project/irc-server>
 
 ## Quick Start
 
-Start the local demo server:
+With Overnet Core, Relay, the IRC adapter, and this distribution installed
+for the same Perl, start the local demo server:
 
 ```bash
-perl bin/overnet-irc-server local-server
+overnet-irc-server local-server
 ```
 
 That starts the real IRC server program under the Overnet runtime host and prints the port it bound to.
@@ -17,8 +18,8 @@ That starts the real IRC server program under the Overnet runtime host and print
 Then open two more terminals and connect two local accounts:
 
 ```bash
-perl bin/overnet-irc-server chat-client --nick alice
-perl bin/overnet-irc-server chat-client --nick bob
+overnet-irc-server chat-client --nick alice
+overnet-irc-server chat-client --nick bob
 ```
 
 By default the client auto-joins `#overnet`. Plain text sends to the current target.

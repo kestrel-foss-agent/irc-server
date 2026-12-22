@@ -229,13 +229,11 @@ sub _create_host {
 sub _register_adapter {
   my ($runtime, $adapter_id) = @_;
 
-  my $adapter_lib = File::Spec->catdir($FindBin::Bin, File::Spec->updir, File::Spec->updir, 'adapter-irc-perl', 'lib');
-  my $registered  = $runtime->register_adapter_definition(
+  my $registered = $runtime->register_adapter_definition(
     adapter_id => $adapter_id,
     definition => {
       kind             => 'class',
       class            => 'Overnet::Adapter::IRC',
-      lib_dirs         => [$adapter_lib],
       constructor_args => {},
     },
   );

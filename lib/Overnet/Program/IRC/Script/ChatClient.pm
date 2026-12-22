@@ -570,7 +570,7 @@ HELP
 sub _usage {
   return <<'USAGE';
 Usage:
-  perl irc-server/bin/overnet-irc-server chat-client --nick NICK [options]
+  overnet-irc-server chat-client --nick NICK [options]
 
 Options:
   --host HOST        IRC server host (default: 127.0.0.1)

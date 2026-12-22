@@ -30,13 +30,14 @@ is(
 is(
   $args->{PREREQ_PM},
   {
-    'IO::Socket::SSL' => 0,
-    'JSON'            => 0,
-    'Moo'             => 0,
-    'Net::Nostr'      => 0,
-    'Overnet'         => 0.001,
-    'Overnet::Relay'  => 0.001,
-    'strictures'      => 2,
+    'IO::Socket::SSL'       => 0,
+    'JSON'                  => 0,
+    'Moo'                   => 0,
+    'Net::Nostr'            => 0,
+    'Overnet'               => 0.001,
+    'Overnet::Adapter::IRC' => 0.001,
+    'Overnet::Relay'        => 0.001,
+    'strictures'            => 2,
   },
   'runtime prerequisites stay on top-level non-core distributions',
 );

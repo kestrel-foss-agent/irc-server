@@ -38,15 +38,15 @@ like $containerfile_text, qr{^FROM\s+\S*perl:}mx,
 for my $sibling (qw(core-perl relay-perl adapter-irc-perl irc-server)) {
   like $containerfile_text, qr{COPY\s+\Q$sibling\E\b}mx,
     "Containerfile copies the $sibling checkout";
+  like $containerfile_text, qr{cpanm\s+--notest\s+/opt/overnet/\Q$sibling\E\b}mx,
+    "Containerfile installs the $sibling distribution";
 }
-like $containerfile_text, qr{PERL5LIB=\S*core-perl/lib\S*relay-perl/lib}mx,
-  'Containerfile exposes core-perl and relay-perl on PERL5LIB';
+unlike $containerfile_text, qr{^ENV\s+PERL5LIB=\S*(?:core-perl|relay-perl|adapter-irc-perl)/lib}mx,
+  'runtime does not put source checkouts on the module search path';
 like $containerfile_text, qr{Crypt-PK-ECC-Schnorr}mx,
   'Containerfile pre-installs the unindexed Schnorr dist Net::Nostr::Core needs';
 like $containerfile_text, qr{\blibgmp-dev\b}mx,
   'Containerfile installs libgmp-dev for Math::GMPz (a Schnorr dependency)';
-like $containerfile_text, qr{--installdeps\b}mx,
-  'Containerfile installs CPAN prerequisites';
 like $containerfile_text, qr{overnet-irc-server["\s,\]]+service}mx,
   'Containerfile entrypoint runs the IRC service command';
 like $containerfile_text, qr{^USER\s+overnet}mx,

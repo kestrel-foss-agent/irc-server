@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=/etc/overnet/overnet-irc.env
-ExecStart=/usr/bin/env perl /opt/overnet/irc-server/bin/overnet-irc-server service \
+ExecStart=/usr/bin/env overnet-irc-server service \
   --adapter-id ${OVERNET_IRC_ADAPTER_ID} \
   --network ${OVERNET_IRC_NETWORK} \
   --listen-host ${OVERNET_IRC_LISTEN_HOST} \
