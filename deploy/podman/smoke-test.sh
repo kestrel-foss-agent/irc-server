@@ -58,10 +58,11 @@ trap cleanup EXIT
 
 echo "smoke-test: starting $IMAGE with the unit's own arguments"
 # Mount a fresh named volume where the unit keeps its state, exercising the
-# first-mount ownership (copy-up) path the real deployment relies on -- and the
-# service's ability to generate its signing key there.
+# first-mount ownership (copy-up) path the real deployment relies on. Hide the
+# build checkouts so neither the service nor its child can load modules there.
 podman run --detach \
   --name "$name" \
+  --workdir / --tmpfs /opt/overnet:ro --env PERL5LIB= \
   --publish "$publish" \
   --volume "$volume:/var/lib/overnet/irc" \
   --health-cmd="$health_cmd" \
@@ -98,6 +99,13 @@ until podman exec "$name" cat "$health_file" 2>/dev/null | grep -q '"status":"re
   sleep 1
 done
 echo "smoke-test: IRC server reported ready"
+
+# The standalone frontend need not exercise the relay API to report ready.
+# Check all four Overnet distributions, and log the files actually loaded.
+podman exec "$name" perl -MOvernet -MOvernet::Relay -MOvernet::Adapter::IRC \
+  -MOvernet::Program::IRC::Server -e 'print "$_: $INC{$_}\n" for qw(
+    Overnet.pm Overnet/Relay.pm Overnet/Adapter/IRC.pm Overnet/Program/IRC/Server.pm
+  )'
 
 if ! podman healthcheck run "$name"; then
   echo "smoke-test: the unit's health command failed against the running server" >&2
