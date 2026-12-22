@@ -30,6 +30,10 @@ permissions:
   contents: read
 
 jobs:
+  # Keep the existing author tests until the two checks agree in CI.
+  shared-author-style:
+    uses: overnet-project/overnet-perl/.github/workflows/perl-author-style.yml@main
+
   test:
     runs-on: ubuntu-24.04
     strategy:
@@ -84,6 +88,11 @@ jobs:
         run: |
           prove -r -l -v t/
           prove -r -l -v xt/author/
+
+      - name: Run shared POD coverage (parity)
+        uses: overnet-project/overnet-perl/overnet-perl-style/configs/github-actions/pod-coverage@main
+        with:
+          working-directory: irc-server
 
   devel-cover:
     runs-on: ubuntu-24.04
