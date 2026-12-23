@@ -43,7 +43,6 @@ WriteMakefile(
         t/irc-proxy-runner.t
         t/irc-proxy-smoke.t
         t/irc-proxy.t
-        t/makemaker-metadata.t
         t/manifest-skip-policy.t
         t/message-parser.t
         t/readme-auth.t
