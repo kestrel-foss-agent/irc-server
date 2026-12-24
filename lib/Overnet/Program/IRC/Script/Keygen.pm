@@ -25,119 +25,119 @@ our $VERSION = '0.001';
 # rights to, so it is printed on every successful run.
 
 sub _default_key_file {
-  my $dir = default_state_dir();
-  $dir =~ s{irc-server\z}{overnet}mxs;
-  return File::Spec->catfile($dir, 'id.pem');
+    my $dir = default_state_dir();
+    $dir =~ s{irc-server\z}{overnet}mxs;
+    return File::Spec->catfile($dir, 'id.pem');
 }
 
 sub run {
-  my ($class, @argv) = @_;
-  my $argv = \@argv;
+    my ($class, @argv) = @_;
+    my $argv = \@argv;
 
-  my %opt    = (key_file => undef, import_file => undef, import_nsec => undef, show => 0, help => 0,);
-  my $parsed = eval {
-    GetOptionsFromArray(
-      $argv,
-      'key-file=s'    => \$opt{key_file},
-      'import-file=s' => \$opt{import_file},
-      'import-nsec=s' => \$opt{import_nsec},
-      'show'          => \$opt{show},
-      'help'          => \$opt{help},
-    );
-  };
-  if (!$parsed) {
-    checked_print_stderr(_usage());
-    return 2;
-  }
+    my %opt    = (key_file => undef, import_file => undef, import_nsec => undef, show => 0, help => 0,);
+    my $parsed = eval {
+        GetOptionsFromArray(
+            $argv,
+            'key-file=s'    => \$opt{key_file},
+            'import-file=s' => \$opt{import_file},
+            'import-nsec=s' => \$opt{import_nsec},
+            'show'          => \$opt{show},
+            'help'          => \$opt{help},
+        );
+    };
+    if (!$parsed) {
+        checked_print_stderr(_usage());
+        return 2;
+    }
 
-  if ($opt{help}) {
-    checked_print_stdout(_usage());
+    if ($opt{help}) {
+        checked_print_stdout(_usage());
+        return 0;
+    }
+
+    my $path = defined $opt{key_file} && length $opt{key_file} ? $opt{key_file} : _default_key_file();
+
+    if ($opt{show}) {
+        return _show($path);
+    }
+
+    # Refuse rather than replace. The pubkey is the account: every membership and
+    # operator right the relay has recorded is bound to it, and none of that can
+    # be recovered once the private key is gone.
+    if (-e $path) {
+        checked_print_stderr("an identity already exists at $path\n"
+                . "refusing to replace it; move it aside first, or use --show to print its pubkey\n");
+        return 1;
+    }
+
+    my $key = eval { _resolve_key(\%opt) };
+    if (!$key) {
+        my $error = $EVAL_ERROR || "could not create an identity\n";
+        checked_print_stderr($error);
+        return 1;
+    }
+
+    my $written = eval { _write_key($key, $path); 1 };
+    if (!$written) {
+        checked_print_stderr($EVAL_ERROR || "could not write $path\n");
+        return 1;
+    }
+
+    checked_print_stdout("identity written to $path\n");
+    checked_print_stdout($key->pubkey_hex . "\n");
+    checked_print_stdout("grant this pubkey access to a channel with the server operator\n");
     return 0;
-  }
-
-  my $path = defined $opt{key_file} && length $opt{key_file} ? $opt{key_file} : _default_key_file();
-
-  if ($opt{show}) {
-    return _show($path);
-  }
-
-  # Refuse rather than replace. The pubkey is the account: every membership and
-  # operator right the relay has recorded is bound to it, and none of that can
-  # be recovered once the private key is gone.
-  if (-e $path) {
-    checked_print_stderr("an identity already exists at $path\n"
-        . "refusing to replace it; move it aside first, or use --show to print its pubkey\n");
-    return 1;
-  }
-
-  my $key = eval { _resolve_key(\%opt) };
-  if (!$key) {
-    my $error = $EVAL_ERROR || "could not create an identity\n";
-    checked_print_stderr($error);
-    return 1;
-  }
-
-  my $written = eval { _write_key($key, $path); 1 };
-  if (!$written) {
-    checked_print_stderr($EVAL_ERROR || "could not write $path\n");
-    return 1;
-  }
-
-  checked_print_stdout("identity written to $path\n");
-  checked_print_stdout($key->pubkey_hex . "\n");
-  checked_print_stdout("grant this pubkey access to a channel with the server operator\n");
-  return 0;
 }
 
 sub _resolve_key {
-  my ($opt) = @_;
+    my ($opt) = @_;
 
-  if (defined $opt->{import_file} && length $opt->{import_file}) {
-    -f $opt->{import_file}
-      or croak "no such key file: $opt->{import_file}\n";
-    return Overnet::Core::Nostr->load_key(privkey => $opt->{import_file});
-  }
-  if (defined $opt->{import_nsec} && length $opt->{import_nsec}) {
-    return Overnet::Core::Nostr->load_key(privkey => $opt->{import_nsec});
-  }
+    if (defined $opt->{import_file} && length $opt->{import_file}) {
+        -f $opt->{import_file}
+            or croak "no such key file: $opt->{import_file}\n";
+        return Overnet::Core::Nostr->load_key(privkey => $opt->{import_file});
+    }
+    if (defined $opt->{import_nsec} && length $opt->{import_nsec}) {
+        return Overnet::Core::Nostr->load_key(privkey => $opt->{import_nsec});
+    }
 
-  return Overnet::Core::Nostr->generate_key;
+    return Overnet::Core::Nostr->generate_key;
 }
 
 sub _write_key {
-  my ($key, $path) = @_;
+    my ($key, $path) = @_;
 
-  my $directory = dirname($path);
-  if (!-d $directory) {
-    make_path($directory);
-  }
-  $key->save_privkey($path);
+    my $directory = dirname($path);
+    if (!-d $directory) {
+        make_path($directory);
+    }
+    $key->save_privkey($path);
 
-  # Written before anything else can read it: an auth agent will load this to
-  # sign with, and a world-readable identity is a compromised one.
-  chmod 0600, $path
-    or croak "chmod failed for identity $path: $OS_ERROR\n";
-  return 1;
+    # Written before anything else can read it: an auth agent will load this to
+    # sign with, and a world-readable identity is a compromised one.
+    chmod 0600, $path
+        or croak "chmod failed for identity $path: $OS_ERROR\n";
+    return 1;
 }
 
 sub _show {
-  my ($path) = @_;
+    my ($path) = @_;
 
-  if (!-f $path) {
-    checked_print_stderr("no identity at $path\n");
-    return 1;
-  }
-  my $key = eval { Overnet::Core::Nostr->load_key(privkey => $path) };
-  if (!$key) {
-    checked_print_stderr($EVAL_ERROR || "could not read the identity at $path\n");
-    return 1;
-  }
-  checked_print_stdout($key->pubkey_hex . "\n");
-  return 0;
+    if (!-f $path) {
+        checked_print_stderr("no identity at $path\n");
+        return 1;
+    }
+    my $key = eval { Overnet::Core::Nostr->load_key(privkey => $path) };
+    if (!$key) {
+        checked_print_stderr($EVAL_ERROR || "could not read the identity at $path\n");
+        return 1;
+    }
+    checked_print_stdout($key->pubkey_hex . "\n");
+    return 0;
 }
 
 sub _usage {
-  return <<'USAGE';
+    return <<'USAGE';
 overnet-irc-server keygen - create the Nostr identity you authenticate with.
 
 An Overnet IRC server asks your client to sign an auth event and a delegation
