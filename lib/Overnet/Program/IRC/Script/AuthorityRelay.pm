@@ -9,86 +9,91 @@ use Overnet::Program::IRC::Script::Util      qw(checked_print_stderr checked_pri
 our $VERSION = '0.001';
 
 sub run {
-  my ($class, @argv) = @_;
+    my ($class, @argv) = @_;
 
-  my %options = (
-    host             => '127.0.0.1',
-    port             => 7_448,
-    grant_kind       => 14_142,
-    snapshot_pubkeys => [],
-  );
-  my $help = 0;
+    my %options = (
+        host             => '127.0.0.1',
+        port             => 7_448,
+        grant_kind       => 14_142,
+        snapshot_pubkeys => [],
+    );
+    my $help = 0;
 
-  my $parsed = GetOptionsFromArray(
-    \@argv,
-    'host=s'            => \$options{host},
-    'port=i'            => \$options{port},
-    'relay-url=s'       => \$options{relay_url},
-    'grant-kind=i'      => \$options{grant_kind},
-    'store-file=s'      => \$options{store_file},
-    'snapshot-pubkey=s' => $options{snapshot_pubkeys},
-    'help'              => \$help,
-  );
-  if (!$parsed) {
-    checked_print_stderr(_usage());
-    return 1;
-  }
+    my $parsed = GetOptionsFromArray(
+        \@argv,
+        'host=s'            => \$options{host},
+        'port=i'            => \$options{port},
+        'relay-url=s'       => \$options{relay_url},
+        'grant-kind=i'      => \$options{grant_kind},
+        'store-file=s'      => \$options{store_file},
+        'snapshot-pubkey=s' => $options{snapshot_pubkeys},
+        'help'              => \$help,
+    );
+    if (!$parsed) {
+        checked_print_stderr(_usage());
+        return 1;
+    }
 
-  if ($help) {
-    checked_print_stdout(_usage());
+    if ($help) {
+        checked_print_stdout(_usage());
+        return 0;
+    }
+
+    _validate_options(\%options);
+    if (!defined $options{relay_url} || !length($options{relay_url})) {
+        $options{relay_url} = sprintf('ws://%s:%d', $options{host}, $options{port});
+    }
+
+    my $relay = build_authoritative_relay(
+        relay_url        => $options{relay_url},
+        grant_kind       => $options{grant_kind},
+        snapshot_pubkeys => $options{snapshot_pubkeys},
+        (defined $options{store_file} ? (store_file => $options{store_file}) : ()),
+    );
+
+    local $SIG{INT}  = sub { $relay->stop; };
+    local $SIG{TERM} = sub { $relay->stop; };
+
+    $relay->run($options{host}, $options{port});
     return 0;
-  }
-
-  _validate_options(\%options);
-  if (!defined $options{relay_url} || !length($options{relay_url})) {
-    $options{relay_url} = sprintf('ws://%s:%d', $options{host}, $options{port});
-  }
-
-  my $relay = build_authoritative_relay(
-    relay_url        => $options{relay_url},
-    grant_kind       => $options{grant_kind},
-    snapshot_pubkeys => $options{snapshot_pubkeys},
-    (defined $options{store_file} ? (store_file => $options{store_file}) : ()),
-  );
-
-  local $SIG{INT}  = sub { $relay->stop; };
-  local $SIG{TERM} = sub { $relay->stop; };
-
-  $relay->run($options{host}, $options{port});
-  return 0;
 }
 
 sub _validate_options {
-  my ($options) = @_;
+    my ($options) = @_;
 
-  if (!(defined $options->{host} && !ref($options->{host}) && length($options->{host}))) {
-    croak "--host is required\n";
-  }
-
-  if (!(defined $options->{port} && !ref($options->{port}) && $options->{port} =~ /\A\d+\z/mxs)) {
-    croak "--port must be a non-negative integer\n";
-  }
-
-  if (!(defined $options->{grant_kind} && !ref($options->{grant_kind}) && $options->{grant_kind} =~ /\A[1-9]\d*\z/mxs))
-  {
-    croak "--grant-kind must be a positive integer\n";
-  }
-
-  if (defined $options->{store_file} && (ref($options->{store_file}) || $options->{store_file} eq q{})) {
-    croak "--store-file must be a non-empty string\n";
-  }
-
-  for my $pubkey (@{$options->{snapshot_pubkeys} || []}) {
-    if (!(defined $pubkey && !ref($pubkey) && $pubkey =~ /\A[0-9a-f]{64}\z/mxs)) {
-      croak "--snapshot-pubkey must be a 64-char lowercase hex pubkey\n";
+    if (!(defined $options->{host} && !ref($options->{host}) && length($options->{host}))) {
+        croak "--host is required\n";
     }
-  }
 
-  return 1;
+    if (!(defined $options->{port} && !ref($options->{port}) && $options->{port} =~ /\A\d+\z/mxs)) {
+        croak "--port must be a non-negative integer\n";
+    }
+
+    if (
+        !(
+               defined $options->{grant_kind}
+            && !ref($options->{grant_kind})
+            && $options->{grant_kind} =~ /\A[1-9]\d*\z/mxs
+        )
+    ) {
+        croak "--grant-kind must be a positive integer\n";
+    }
+
+    if (defined $options->{store_file} && (ref($options->{store_file}) || $options->{store_file} eq q{})) {
+        croak "--store-file must be a non-empty string\n";
+    }
+
+    for my $pubkey (@{$options->{snapshot_pubkeys} || []}) {
+        if (!(defined $pubkey && !ref($pubkey) && $pubkey =~ /\A[0-9a-f]{64}\z/mxs)) {
+            croak "--snapshot-pubkey must be a 64-char lowercase hex pubkey\n";
+        }
+    }
+
+    return 1;
 }
 
 sub _usage {
-  return <<'USAGE';
+    return <<'USAGE';
 Usage: overnet-irc-server authority-relay [options]
 
   --host HOST

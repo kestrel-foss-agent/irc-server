@@ -38,211 +38,212 @@ my $PROXY_PROGRAM_ID = 'irc.proxy';
 my @REQUIRED_ACTIONS = ('session.authenticate', 'session.delegate');
 
 sub run {
-  my ($class, @argv) = @_;
+    my ($class, @argv) = @_;
 
-  my %opt = (
-    config_file => undef,
-    key_file    => undef,
-    pass_entry  => undef,
-    server_name => undef,
-    network     => undef,
-    auth_sock   => undef,
-    state_file  => undef,
-    identity_id => 'default',
-    program_id  => $PROXY_PROGRAM_ID,
-    help        => 0,
-  );
-  my $parsed = GetOptionsFromArray(
-    \@argv,
-    'config-file=s' => \$opt{config_file},
-    'key-file=s'    => \$opt{key_file},
-    'pass-entry=s'  => \$opt{pass_entry},
-    'server-name=s' => \$opt{server_name},
-    'network=s'     => \$opt{network},
-    'auth-sock=s'   => \$opt{auth_sock},
-    'state-file=s'  => \$opt{state_file},
-    'identity-id=s' => \$opt{identity_id},
-    'program-id=s'  => \$opt{program_id},
-    'help'          => \$opt{help},
-  );
-  if (!$parsed) {
-    checked_print_stderr(_usage());
-    return 2;
-  }
-  if ($opt{help}) {
-    checked_print_stdout(_usage());
+    my %opt = (
+        config_file => undef,
+        key_file    => undef,
+        pass_entry  => undef,
+        server_name => undef,
+        network     => undef,
+        auth_sock   => undef,
+        state_file  => undef,
+        identity_id => 'default',
+        program_id  => $PROXY_PROGRAM_ID,
+        help        => 0,
+    );
+    my $parsed = GetOptionsFromArray(
+        \@argv,
+        'config-file=s' => \$opt{config_file},
+        'key-file=s'    => \$opt{key_file},
+        'pass-entry=s'  => \$opt{pass_entry},
+        'server-name=s' => \$opt{server_name},
+        'network=s'     => \$opt{network},
+        'auth-sock=s'   => \$opt{auth_sock},
+        'state-file=s'  => \$opt{state_file},
+        'identity-id=s' => \$opt{identity_id},
+        'program-id=s'  => \$opt{program_id},
+        'help'          => \$opt{help},
+    );
+    if (!$parsed) {
+        checked_print_stderr(_usage());
+        return 2;
+    }
+    if ($opt{help}) {
+        checked_print_stdout(_usage());
+        return 0;
+    }
+
+    my $error = _validate(\%opt);
+    if ($error) {
+        checked_print_stderr($error . _usage());
+        return 1;
+    }
+
+    my $config_file = $opt{config_file} || _default_config_file();
+
+    # Refuse rather than replace: the file records which identity signs for this
+    # server, and a regenerated one silently points the agent somewhere else.
+    if (-e $config_file) {
+        checked_print_stderr(
+            "an auth-agent config already exists at $config_file\n" . "refusing to replace it; move it aside first\n");
+        return 1;
+    }
+
+    my $config = eval { _build_config(\%opt, $config_file) };
+    if (!$config) {
+        checked_print_stderr($EVAL_ERROR || "could not build the auth-agent config\n");
+        return 1;
+    }
+
+    my $written = eval { _write_config($config_file, $config); 1 };
+    if (!$written) {
+        checked_print_stderr($EVAL_ERROR || "could not write $config_file\n");
+        return 1;
+    }
+
+    checked_print_stdout(_next_steps($config_file, $config));
     return 0;
-  }
-
-  my $error = _validate(\%opt);
-  if ($error) {
-    checked_print_stderr($error . _usage());
-    return 1;
-  }
-
-  my $config_file = $opt{config_file} || _default_config_file();
-
-  # Refuse rather than replace: the file records which identity signs for this
-  # server, and a regenerated one silently points the agent somewhere else.
-  if (-e $config_file) {
-    checked_print_stderr(
-      "an auth-agent config already exists at $config_file\n" . "refusing to replace it; move it aside first\n");
-    return 1;
-  }
-
-  my $config = eval { _build_config(\%opt, $config_file) };
-  if (!$config) {
-    checked_print_stderr($EVAL_ERROR || "could not build the auth-agent config\n");
-    return 1;
-  }
-
-  my $written = eval { _write_config($config_file, $config); 1 };
-  if (!$written) {
-    checked_print_stderr($EVAL_ERROR || "could not write $config_file\n");
-    return 1;
-  }
-
-  checked_print_stdout(_next_steps($config_file, $config));
-  return 0;
 }
 
 sub _validate {
-  my ($opt) = @_;
+    my ($opt) = @_;
 
-  for my $field (['server_name', '--server-name'], ['network', '--network']) {
-    my ($key, $flag) = @{$field};
-    if (!(defined $opt->{$key} && length $opt->{$key})) {
-      return "$flag is required\n";
+    for my $field (['server_name', '--server-name'], ['network', '--network']) {
+        my ($key, $flag) = @{$field};
+        if (!(defined $opt->{$key} && length $opt->{$key})) {
+            return "$flag is required\n";
+        }
     }
-  }
-  if (
-    !(
-      (defined $opt->{key_file} && length $opt->{key_file}) || (defined $opt->{pass_entry} && length $opt->{pass_entry})
-    )
-  ) {
-    return "an identity is required: pass --key-file PATH or --pass-entry NAME\n";
-  }
-  if (defined $opt->{key_file} && length $opt->{key_file} && !-f $opt->{key_file}) {
-    return "no identity at $opt->{key_file}; create one with 'overnet-irc-server keygen'\n";
-  }
-  return;
+    if (
+        !(
+               (defined $opt->{key_file} && length $opt->{key_file})
+            || (defined $opt->{pass_entry} && length $opt->{pass_entry})
+        )
+    ) {
+        return "an identity is required: pass --key-file PATH or --pass-entry NAME\n";
+    }
+    if (defined $opt->{key_file} && length $opt->{key_file} && !-f $opt->{key_file}) {
+        return "no identity at $opt->{key_file}; create one with 'overnet-irc-server keygen'\n";
+    }
+    return;
 }
 
 sub _build_config {
-  my ($opt, $config_file) = @_;
+    my ($opt, $config_file) = @_;
 
-  # Exactly how the server derives the scope it challenges against.
-  my $scope = sprintf 'irc://%s/%s', $opt->{server_name}, $opt->{network};
+    # Exactly how the server derives the scope it challenges against.
+    my $scope = sprintf 'irc://%s/%s', $opt->{server_name}, $opt->{network};
 
-  my %identity = (identity_id => $opt->{identity_id},);
-  if (defined $opt->{pass_entry} && length $opt->{pass_entry}) {
-    $identity{backend_type}   = 'pass';
-    $identity{backend_config} = {entry => $opt->{pass_entry},};
-  } else {
-    $identity{backend_type}   = 'direct_secret';
-    $identity{backend_config} = {secret => $opt->{key_file},};
+    my %identity = (identity_id => $opt->{identity_id},);
+    if (defined $opt->{pass_entry} && length $opt->{pass_entry}) {
+        $identity{backend_type}   = 'pass';
+        $identity{backend_config} = {entry => $opt->{pass_entry},};
+    } else {
+        $identity{backend_type}   = 'direct_secret';
+        $identity{backend_config} = {secret => $opt->{key_file},};
 
-    # Advertising the pubkey lets the agent be inspected without unlocking the
-    # secret, and lets a user check they handed their operator the right one.
-    my $key = Overnet::Core::Nostr->load_key(privkey => $opt->{key_file});
-    $identity{public_identity} = {scheme => 'nostr.pubkey', value => $key->pubkey_hex,};
-  }
-
-  my @policies = map {
-    {
-      identity_id => $opt->{identity_id},
-      program_id  => $opt->{program_id},
-      scope       => $scope,
-      action      => $_,
-
-      # The helper defaults the service locator to the scope, so a policy that
-      # omits this matches nothing.
-      locators => [$scope],
+        # Advertising the pubkey lets the agent be inspected without unlocking the
+        # secret, and lets a user check they handed their operator the right one.
+        my $key = Overnet::Core::Nostr->load_key(privkey => $opt->{key_file});
+        $identity{public_identity} = {scheme => 'nostr.pubkey', value => $key->pubkey_hex,};
     }
-  } @REQUIRED_ACTIONS;
 
-  return {
-    daemon => {
-      endpoint => $opt->{auth_sock} || _default_socket(),
+    my @policies = map {
+        {
+            identity_id => $opt->{identity_id},
+            program_id  => $opt->{program_id},
+            scope       => $scope,
+            action      => $_,
 
-      # Without this the agent has no state writer, so any policy granted later
-      # with policy-grant is lost on restart.
-      state_file => $opt->{state_file} || _default_state_file($config_file),
-    },
-    identities => [\%identity],
-    policies   => \@policies,
-  };
+            # The helper defaults the service locator to the scope, so a policy that
+            # omits this matches nothing.
+            locators => [$scope],
+        }
+    } @REQUIRED_ACTIONS;
+
+    return {
+        daemon => {
+            endpoint => $opt->{auth_sock} || _default_socket(),
+
+            # Without this the agent has no state writer, so any policy granted later
+            # with policy-grant is lost on restart.
+            state_file => $opt->{state_file} || _default_state_file($config_file),
+        },
+        identities => [\%identity],
+        policies   => \@policies,
+    };
 }
 
 sub _write_config {
-  my ($path, $config) = @_;
+    my ($path, $config) = @_;
 
-  my $directory = dirname($path);
-  if (!-d $directory) {
-    make_path($directory);
-  }
+    my $directory = dirname($path);
+    if (!-d $directory) {
+        make_path($directory);
+    }
 
-  my $encoder = JSON->new;
-  $encoder->canonical(1);
-  $encoder->pretty;
-  my $json = $encoder->encode($config);
-  open my $fh, '>', $path
-    or croak "open $path failed: $OS_ERROR\n";
-  print {$fh} $json
-    or croak "write $path failed: $OS_ERROR\n";
-  close $fh
-    or croak "close $path failed: $OS_ERROR\n";
+    my $encoder = JSON->new;
+    $encoder->canonical(1);
+    $encoder->pretty;
+    my $json = $encoder->encode($config);
+    open my $fh, '>', $path
+        or croak "open $path failed: $OS_ERROR\n";
+    print {$fh} $json
+        or croak "write $path failed: $OS_ERROR\n";
+    close $fh
+        or croak "close $path failed: $OS_ERROR\n";
 
-  # It names the path to a private key, and with a pass entry it can carry the
-  # secret itself.
-  chmod 0600, $path
-    or croak "chmod failed for $path: $OS_ERROR\n";
-  return 1;
+    # It names the path to a private key, and with a pass entry it can carry the
+    # secret itself.
+    chmod 0600, $path
+        or croak "chmod failed for $path: $OS_ERROR\n";
+    return 1;
 }
 
 sub _next_steps {
-  my ($path, $config) = @_;
+    my ($path, $config) = @_;
 
-  my $endpoint = $config->{daemon}{endpoint};
-  my $pubkey =
-    defined $config->{identities}[0]{public_identity}
-    ? $config->{identities}[0]{public_identity}{value}
-    : undef;
+    my $endpoint = $config->{daemon}{endpoint};
+    my $pubkey =
+        defined $config->{identities}[0]{public_identity}
+        ? $config->{identities}[0]{public_identity}{value}
+        : undef;
 
-  my $text = "auth-agent config written to $path\n\n";
-  if (defined $pubkey) {
-    $text .= "your public key (give this to the server operator):\n  $pubkey\n\n";
-  }
-  $text .=
-      "start the agent, then the proxy, then point your IRC client at the proxy:\n"
-    . "  overnet-auth-agent.pl --config-file $path\n"
-    . "  export OVERNET_AUTH_SOCK=$endpoint\n"
-    . "  overnet-irc-server proxy --server-host <server> --server-port <port>\n"
-    . "  then in your IRC client: /connect 127.0.0.1 16668\n";
-  return $text;
+    my $text = "auth-agent config written to $path\n\n";
+    if (defined $pubkey) {
+        $text .= "your public key (give this to the server operator):\n  $pubkey\n\n";
+    }
+    $text .=
+          "start the agent, then the proxy, then point your IRC client at the proxy:\n"
+        . "  overnet-auth-agent.pl --config-file $path\n"
+        . "  export OVERNET_AUTH_SOCK=$endpoint\n"
+        . "  overnet-irc-server proxy --server-host <server> --server-port <port>\n"
+        . "  then in your IRC client: /connect 127.0.0.1 16668\n";
+    return $text;
 }
 
 sub _default_config_file {
-  return File::Spec->catfile(_overnet_dir(), 'auth-agent.json');
+    return File::Spec->catfile(_overnet_dir(), 'auth-agent.json');
 }
 
 sub _default_socket {
-  return File::Spec->catfile(_overnet_dir(), 'auth.sock');
+    return File::Spec->catfile(_overnet_dir(), 'auth.sock');
 }
 
 sub _default_state_file {
-  my ($config_file) = @_;
-  return File::Spec->catfile(dirname($config_file), 'auth-state.json');
+    my ($config_file) = @_;
+    return File::Spec->catfile(dirname($config_file), 'auth-state.json');
 }
 
 sub _overnet_dir {
-  my $dir = default_state_dir();
-  $dir =~ s{irc-server\z}{overnet}mxs;
-  return $dir;
+    my $dir = default_state_dir();
+    $dir =~ s{irc-server\z}{overnet}mxs;
+    return $dir;
 }
 
 sub _usage {
-  return <<'USAGE';
+    return <<'USAGE';
 overnet-irc-server auth init - write the auth-agent config for a server.
 
 Generates the config the Overnet auth agent needs to authenticate you to one

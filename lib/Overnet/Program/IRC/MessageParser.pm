@@ -8,70 +8,70 @@ our $VERSION = '0.001';
 no Moo;
 
 sub parse {
-  my ($self, $line) = @_;
-  my %message = (
-    raw_line => $line,
-    params   => [],
-  );
+    my ($self, $line) = @_;
+    my %message = (
+        raw_line => $line,
+        params   => [],
+    );
 
-  if ($line =~ s/\A\@(\S+)\s+//mxs) {
-    $message{tags} = $self->parse_tags($1);
-  }
-
-  if ($line =~ s/\A:([^ ]+)\s+//mxs) {
-    my $prefix = $1;
-    $message{prefix} = $prefix;
-    if ($prefix =~ /\A([^!@]+)!([^@]+)\@(.+)\z/mxs) {
-      @message{qw(prefix_nick prefix_user prefix_host)} = ($1, $2, $3);
-    } else {
-      $message{prefix_nick} = $prefix;
-    }
-  }
-
-  my ($command, $rest) = split /\ /mxs, $line, 2;
-  if (!(defined $command && length $command)) {
-    return;
-  }
-
-  $message{command} = uc($command);
-  if (!(defined $rest)) {
-    $rest = q{};
-  }
-
-  while (length $rest) {
-    $rest =~ s/\A\ +//mxs;
-    if (!(length $rest)) {
-      last;
+    if ($line =~ s/\A\@(\S+)\s+//mxs) {
+        $message{tags} = $self->parse_tags($1);
     }
 
-    if ($rest =~ s/\A:(.*)\z//mxs) {
-      push @{$message{params}}, $1;
-      last;
+    if ($line =~ s/\A:([^ ]+)\s+//mxs) {
+        my $prefix = $1;
+        $message{prefix} = $prefix;
+        if ($prefix =~ /\A([^!@]+)!([^@]+)\@(.+)\z/mxs) {
+            @message{qw(prefix_nick prefix_user prefix_host)} = ($1, $2, $3);
+        } else {
+            $message{prefix_nick} = $prefix;
+        }
     }
 
-    if ($rest =~ s/\A([^ ]+)//mxs) {
-      push @{$message{params}}, $1;
-      next;
+    my ($command, $rest) = split /\ /mxs, $line, 2;
+    if (!(defined $command && length $command)) {
+        return;
     }
 
-    last;
-  }
+    $message{command} = uc($command);
+    if (!(defined $rest)) {
+        $rest = q{};
+    }
 
-  return \%message;
+    while (length $rest) {
+        $rest =~ s/\A\ +//mxs;
+        if (!(length $rest)) {
+            last;
+        }
+
+        if ($rest =~ s/\A:(.*)\z//mxs) {
+            push @{$message{params}}, $1;
+            last;
+        }
+
+        if ($rest =~ s/\A([^ ]+)//mxs) {
+            push @{$message{params}}, $1;
+            next;
+        }
+
+        last;
+    }
+
+    return \%message;
 }
 
 sub parse_tags {
-  my ($self, $raw) = @_;
-  my %tags;
-  for my $entry (split /;/mxs, $raw) {
-    my ($name, $value) = split /=/mxs, $entry, 2;
-    if (!(defined $name && length $name)) {
-      next;
-    }
+    my ($self, $raw) = @_;
+    my %tags;
+    for my $entry (split /;/mxs, $raw) {
+        my ($name, $value) = split /=/mxs, $entry, 2;
+        if (!(defined $name && length $name)) {
+            next;
+        }
 
-    $tags{$name} = defined $value ? $value : q{};
-  }
-  return \%tags;
+        $tags{$name} = defined $value ? $value : q{};
+    }
+    return \%tags;
 }
 
 1;

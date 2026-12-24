@@ -6,17 +6,17 @@ use Scalar::Util qw(isweak refaddr);
 use Test2::V0;
 
 use lib grep { -d $_ } (
-  File::Spec->catdir($FindBin::Bin, 'lib'),
-  File::Spec->catdir($FindBin::Bin, '..', 'lib'),
-  File::Spec->catdir($FindBin::Bin, '..', '..', 'core-perl', 'lib'),
+    File::Spec->catdir($FindBin::Bin, 'lib'),
+    File::Spec->catdir($FindBin::Bin, '..', 'lib'),
+    File::Spec->catdir($FindBin::Bin, '..', '..', 'core-perl', 'lib'),
 );
 
 use Overnet::Program::IRC::Dispatcher;
 use TestIRCServer;
 
 my $server = TestIRCServer->new->configure(
-  adapter_config  => {authority_profile => q{}, network => 'overnet',},
-  authority_relay => undef,
+    adapter_config  => {authority_profile => q{}, network => 'overnet',},
+    authority_relay => undef,
 );
 my $dispatcher = $server->_dispatcher;
 

@@ -7,13 +7,13 @@ use Test2::V0;
 my $readme = File::Spec->catfile($FindBin::Bin, '..', 'README.md');
 
 ok -f $readme, 'README exists'
-  or bail_out('README.md is required');
+    or bail_out('README.md is required');
 
 open my $fh, '<', $readme
-  or die "open $readme failed: $!";
+    or die "open $readme failed: $!";
 my $content = do { local $/ = undef; <$fh> };
 close $fh
-  or die "close $readme failed: $!";
+    or die "close $readme failed: $!";
 
 # The walkthrough a person actually follows. Before it existed the README began
 # at "run the agent with this config file" -- and producing that config was the
@@ -30,7 +30,7 @@ like $content, qr/policy-grant/mx, 'README explains the failure a mismatched con
 like $content, qr/one\ client\ connection\ at\ a\ time/mx, 'README discloses that the proxy serves a single client';
 
 like $content, qr/overnet-irc-server\ connect/mx,
-  'README documents the single command that runs the agent and proxy together';
+    'README documents the single command that runs the agent and proxy together';
 like $content, qr/OVERNET_AUTH_SOCK/mx,                'README documents OVERNET_AUTH_SOCK for auth-agent discovery';
 like $content, qr/--auth-sock/mx,                      'README documents the explicit auth socket override';
 like $content, qr/overnet-irc-server\ auth\ auth/mx,   'README documents the IRC auth helper';
@@ -41,6 +41,6 @@ like $content, qr/stdin/imx,                           'README documents stdin u
 like $content, qr/SASL/imx,                            'README documents SASL auth flow';
 like $content, qr/AUTHENTICATE/mx,                     'README documents AUTHENTICATE bridge usage';
 like $content, qr/overnet-auth-agent\.pl\ --config-file/mx,
-  'README documents starting the auth-agent daemon before IRC auth';
+    'README documents starting the auth-agent daemon before IRC auth';
 
 done_testing;

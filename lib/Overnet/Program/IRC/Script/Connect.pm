@@ -32,125 +32,125 @@ my $AGENT_COMMAND   = 'overnet-auth-agent.pl';
 my $AGENT_WAIT_SECS = 10;
 
 sub run {
-  my ($class, @argv) = @_;
+    my ($class, @argv) = @_;
 
-  # This runs in the foreground for as long as the session lasts, so its
-  # progress lines have to appear when they happen rather than whenever a block
-  # buffer happens to flush -- which, when the command is ended with Ctrl-C, may
-  # be never.
-  local $OUTPUT_AUTOFLUSH = 1;
+    # This runs in the foreground for as long as the session lasts, so its
+    # progress lines have to appear when they happen rather than whenever a block
+    # buffer happens to flush -- which, when the command is ended with Ctrl-C, may
+    # be never.
+    local $OUTPUT_AUTOFLUSH = 1;
 
-  my %opt = (config_file => undef, agent_command => $AGENT_COMMAND, help => 0,);
+    my %opt = (config_file => undef, agent_command => $AGENT_COMMAND, help => 0,);
 
-  # Options this command does not own belong to the proxy, so leave them in
-  # place rather than rejecting them.
-  Getopt::Long::Configure('pass_through');
-  my $parsed = GetOptionsFromArray(
-    \@argv,
-    'config-file=s'   => \$opt{config_file},
-    'agent-command=s' => \$opt{agent_command},
-    'help'            => \$opt{help},
-  );
-  Getopt::Long::Configure('no_pass_through');
-  if (!$parsed) {
-    checked_print_stderr(_usage());
-    return 2;
-  }
-  if ($opt{help}) {
-    checked_print_stdout(_usage());
-    return 0;
-  }
-
-  my $config_file = $opt{config_file} || _default_config_file();
-  if (!-f $config_file) {
-    checked_print_stderr("no auth-agent config at $config_file\n"
-        . "create one with 'overnet-irc-server auth init --server-name NAME --network NET'\n");
-    return 1;
-  }
-
-  my $endpoint = eval { _endpoint_from_config($config_file) };
-  if (!(defined $endpoint && length $endpoint)) {
-    checked_print_stderr($EVAL_ERROR || "$config_file declares no daemon.endpoint\n");
-    return 1;
-  }
-
-  my $started_pid;
-  if (_agent_listening(endpoint => $endpoint)) {
-    checked_print_stdout("auth agent already running on $endpoint\n");
-  } else {
-    $started_pid = _spawn_agent(config_file => $config_file, agent_command => $opt{agent_command},);
-    if (!$started_pid) {
-      checked_print_stderr("could not start $opt{agent_command}\n");
-      return 1;
+    # Options this command does not own belong to the proxy, so leave them in
+    # place rather than rejecting them.
+    Getopt::Long::Configure('pass_through');
+    my $parsed = GetOptionsFromArray(
+        \@argv,
+        'config-file=s'   => \$opt{config_file},
+        'agent-command=s' => \$opt{agent_command},
+        'help'            => \$opt{help},
+    );
+    Getopt::Long::Configure('no_pass_through');
+    if (!$parsed) {
+        checked_print_stderr(_usage());
+        return 2;
     }
-    if (!_await_agent(endpoint => $endpoint, pid => $started_pid)) {
-      checked_print_stderr("the auth agent did not start listening on $endpoint\n"
-          . "run it directly to see why: $opt{agent_command} --config-file $config_file\n");
-      _stop_agent(pid => $started_pid);
-      return 1;
+    if ($opt{help}) {
+        checked_print_stdout(_usage());
+        return 0;
     }
-    checked_print_stdout("auth agent started on $endpoint\n");
-  }
 
-  local $ENV{OVERNET_AUTH_SOCK} = $endpoint;
+    my $config_file = $opt{config_file} || _default_config_file();
+    if (!-f $config_file) {
+        checked_print_stderr("no auth-agent config at $config_file\n"
+                . "create one with 'overnet-irc-server auth init --server-name NAME --network NET'\n");
+        return 1;
+    }
 
-  # Ctrl-C is how a person stops a foreground command, so it is the usual exit
-  # from here rather than an edge case. Without this the agent -- and the
-  # signing key it holds -- outlives the terminal that started it.
-  local $SIG{INT} = local $SIG{TERM} = sub {
-    my ($signal) = @_;
-    _signal_cleanup($started_pid);
-    exit 128 + ($signal eq 'INT' ? 2 : 15);
-  };
+    my $endpoint = eval { _endpoint_from_config($config_file) };
+    if (!(defined $endpoint && length $endpoint)) {
+        checked_print_stderr($EVAL_ERROR || "$config_file declares no daemon.endpoint\n");
+        return 1;
+    }
 
-  my $status = eval { _run_proxy(argv => [@argv]) };
-  my $error  = $EVAL_ERROR;
+    my $started_pid;
+    if (_agent_listening(endpoint => $endpoint)) {
+        checked_print_stdout("auth agent already running on $endpoint\n");
+    } else {
+        $started_pid = _spawn_agent(config_file => $config_file, agent_command => $opt{agent_command},);
+        if (!$started_pid) {
+            checked_print_stderr("could not start $opt{agent_command}\n");
+            return 1;
+        }
+        if (!_await_agent(endpoint => $endpoint, pid => $started_pid)) {
+            checked_print_stderr("the auth agent did not start listening on $endpoint\n"
+                    . "run it directly to see why: $opt{agent_command} --config-file $config_file\n");
+            _stop_agent(pid => $started_pid);
+            return 1;
+        }
+        checked_print_stdout("auth agent started on $endpoint\n");
+    }
 
-  # Whatever happened to the proxy, do not leave an agent holding a signing key
-  # behind.
-  if ($started_pid) {
-    _stop_agent(pid => $started_pid);
-  }
+    local $ENV{OVERNET_AUTH_SOCK} = $endpoint;
 
-  if ($error) {
-    checked_print_stderr($error);
-    return 1;
-  }
-  return defined $status ? $status : 0;
+    # Ctrl-C is how a person stops a foreground command, so it is the usual exit
+    # from here rather than an edge case. Without this the agent -- and the
+    # signing key it holds -- outlives the terminal that started it.
+    local $SIG{INT} = local $SIG{TERM} = sub {
+        my ($signal) = @_;
+        _signal_cleanup($started_pid);
+        exit 128 + ($signal eq 'INT' ? 2 : 15);
+    };
+
+    my $status = eval { _run_proxy(argv => [@argv]) };
+    my $error  = $EVAL_ERROR;
+
+    # Whatever happened to the proxy, do not leave an agent holding a signing key
+    # behind.
+    if ($started_pid) {
+        _stop_agent(pid => $started_pid);
+    }
+
+    if ($error) {
+        checked_print_stderr($error);
+        return 1;
+    }
+    return defined $status ? $status : 0;
 }
 
 # The work an interrupt has to do before the process goes away, kept apart from
 # the exiting so it can be exercised directly.
 sub _signal_cleanup {
-  my ($pid) = @_;
-  return 0 if !$pid;
-  _stop_agent(pid => $pid);
-  return 1;
+    my ($pid) = @_;
+    return 0 if !$pid;
+    _stop_agent(pid => $pid);
+    return 1;
 }
 
 sub _endpoint_from_config {
-  my ($path) = @_;
+    my ($path) = @_;
 
-  open my $fh, '<', $path
-    or die "open $path failed: $OS_ERROR\n";
-  my $json = do { local $INPUT_RECORD_SEPARATOR = undef; <$fh> };
-  close $fh
-    or die "close $path failed: $OS_ERROR\n";
+    open my $fh, '<', $path
+        or die "open $path failed: $OS_ERROR\n";
+    my $json = do { local $INPUT_RECORD_SEPARATOR = undef; <$fh> };
+    close $fh
+        or die "close $path failed: $OS_ERROR\n";
 
-  my $config = Overnet::Core::JSON::decode_json($json);
-  if (!(ref($config) eq 'HASH' && ref($config->{daemon}) eq 'HASH')) {
-    die "$path has no daemon section\n";
-  }
-  return $config->{daemon}{endpoint};
+    my $config = Overnet::Core::JSON::decode_json($json);
+    if (!(ref($config) eq 'HASH' && ref($config->{daemon}) eq 'HASH')) {
+        die "$path has no daemon section\n";
+    }
+    return $config->{daemon}{endpoint};
 }
 
 sub _agent_listening {
-  my (%args) = @_;
-  my $socket = IO::Socket::UNIX->new(Peer => $args{endpoint}, Type => SOCK_STREAM,);
-  return 0 if !$socket;
-  close $socket
-    or die "close probe socket failed: $OS_ERROR\n";
-  return 1;
+    my (%args) = @_;
+    my $socket = IO::Socket::UNIX->new(Peer => $args{endpoint}, Type => SOCK_STREAM,);
+    return 0 if !$socket;
+    close $socket
+        or die "close probe socket failed: $OS_ERROR\n";
+    return 1;
 }
 
 # How to try to start the agent, in order.
@@ -161,76 +161,76 @@ sub _agent_listening {
 # permissions the user can reason about. Falling back to the interpreter already
 # running makes the documented checkout work without asking anyone to chmod it.
 sub _agent_exec_candidates {
-  my (%args) = @_;
-  my @direct = ($args{agent_command}, '--config-file', $args{config_file});
-  return (\@direct, [$EXECUTABLE_NAME, @direct]);
+    my (%args) = @_;
+    my @direct = ($args{agent_command}, '--config-file', $args{config_file});
+    return (\@direct, [$EXECUTABLE_NAME, @direct]);
 }
 
 sub _spawn_agent {
-  my (%args) = @_;
+    my (%args) = @_;
 
-  my $pid = fork;
-  if (!defined $pid) {
-    return 0;
-  }
-  if (!$pid) {
-    for my $candidate (_agent_exec_candidates(%args)) {
-
-      # Skip a path we already know cannot be executed rather than failing into
-      # it: attempting it warns about permissions on a run that then succeeds
-      # through the next candidate, which reads like an error when it is not.
-      # A bare command name is left to PATH resolution.
-      my $command = $candidate->[0];
-      if ($command =~ m{/}mxs && !-x $command) {
-        next;
-      }
-
-      # A failed exec returns here rather than replacing this child, so the next
-      # candidate still gets its turn.
-      exec {$command} @{$candidate};
+    my $pid = fork;
+    if (!defined $pid) {
+        return 0;
     }
-    exit 127;
-  }
-  return $pid;
+    if (!$pid) {
+        for my $candidate (_agent_exec_candidates(%args)) {
+
+            # Skip a path we already know cannot be executed rather than failing into
+            # it: attempting it warns about permissions on a run that then succeeds
+            # through the next candidate, which reads like an error when it is not.
+            # A bare command name is left to PATH resolution.
+            my $command = $candidate->[0];
+            if ($command =~ m{/}mxs && !-x $command) {
+                next;
+            }
+
+            # A failed exec returns here rather than replacing this child, so the next
+            # candidate still gets its turn.
+            exec {$command} @{$candidate};
+        }
+        exit 127;
+    }
+    return $pid;
 }
 
 sub _await_agent {
-  my (%args) = @_;
-  my $deadline = time + $AGENT_WAIT_SECS;
-  while (time < $deadline) {
-    return 1 if _agent_listening(endpoint => $args{endpoint});
+    my (%args) = @_;
+    my $deadline = time + $AGENT_WAIT_SECS;
+    while (time < $deadline) {
+        return 1 if _agent_listening(endpoint => $args{endpoint});
 
-    # A child that has already exited is never going to listen.
-    if (waitpid($args{pid}, 1) != 0) {
-      return 0;
+        # A child that has already exited is never going to listen.
+        if (waitpid($args{pid}, 1) != 0) {
+            return 0;
+        }
+        sleep 0.2;
     }
-    sleep 0.2;
-  }
-  return 0;
+    return 0;
 }
 
 sub _stop_agent {
-  my (%args) = @_;
-  return 1 if !$args{pid};
-  kill 'TERM', $args{pid};
-  waitpid $args{pid}, 0;
-  return 1;
+    my (%args) = @_;
+    return 1 if !$args{pid};
+    kill 'TERM', $args{pid};
+    waitpid $args{pid}, 0;
+    return 1;
 }
 
 sub _run_proxy {
-  my (%args) = @_;
-  require Overnet::Program::IRC::Script::Proxy;
-  return Overnet::Program::IRC::Script::Proxy->run(@{$args{argv} || []});
+    my (%args) = @_;
+    require Overnet::Program::IRC::Script::Proxy;
+    return Overnet::Program::IRC::Script::Proxy->run(@{$args{argv} || []});
 }
 
 sub _default_config_file {
-  my $dir = default_state_dir();
-  $dir =~ s{irc-server\z}{overnet}mxs;
-  return File::Spec->catfile($dir, 'auth-agent.json');
+    my $dir = default_state_dir();
+    $dir =~ s{irc-server\z}{overnet}mxs;
+    return File::Spec->catfile($dir, 'auth-agent.json');
 }
 
 sub _usage {
-  return <<'USAGE';
+    return <<'USAGE';
 overnet-irc-server connect - run the auth agent and the proxy together.
 
 Starts the Overnet auth agent from your config (unless one is already running on

@@ -9,44 +9,44 @@ use Overnet::Program::IRC::Server;
 our $VERSION = '0.001';
 
 sub run {
-  my ($class, @argv) = @_;
+    my ($class, @argv) = @_;
 
-  if (@argv && $argv[0] eq '--help') {
-    checked_print_stdout(_usage());
+    if (@argv && $argv[0] eq '--help') {
+        checked_print_stdout(_usage());
+        return 0;
+    }
+
+    if (@argv) {
+        checked_print_stderr(_usage());
+        return 1;
+    }
+
+    my $server = Overnet::Program::IRC::Server->new;
+    my $ok     = eval {
+        $server->run;
+        1;
+    };
+    my $error = $EVAL_ERROR;
+    if (!$ok && !_is_shutdown_error($error)) {
+        croak $error;
+    }
+
     return 0;
-  }
-
-  if (@argv) {
-    checked_print_stderr(_usage());
-    return 1;
-  }
-
-  my $server = Overnet::Program::IRC::Server->new;
-  my $ok     = eval {
-    $server->run;
-    1;
-  };
-  my $error = $EVAL_ERROR;
-  if (!$ok && !_is_shutdown_error($error)) {
-    croak $error;
-  }
-
-  return 0;
 }
 
 sub _usage {
-  return <<'USAGE';
+    return <<'USAGE';
 Usage:
   overnet-irc-server server
 USAGE
 }
 
 sub _is_shutdown_error {
-  my ($error) = @_;
-  if (!defined $error) {
-    return 0;
-  }
-  return $error =~ /\A__shutdown__(?:\s+at\b.*)?\z/smx ? 1 : 0;
+    my ($error) = @_;
+    if (!defined $error) {
+        return 0;
+    }
+    return $error =~ /\A__shutdown__(?:\s+at\b.*)?\z/smx ? 1 : 0;
 }
 
 1;
